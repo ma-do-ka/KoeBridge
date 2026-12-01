@@ -1117,7 +1117,7 @@ import KoeBridgeEngines
         // B-4 surfaces re-render when the engine reports a store change
         // (state transitions, profile sync results).
         Task { [weak self] in
-            await self?.amiVoiceDictionarySyncEngine.setStatusObserver { _ in
+            await self?.amiVoiceDictionarySyncEngine.setStatusObserver { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.objectWillChange.send()
                 }
