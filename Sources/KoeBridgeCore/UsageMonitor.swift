@@ -192,8 +192,8 @@ public struct UsageMonitorArchive {
         let directory = fileURL.deletingLastPathComponent()
         try fm.createDirectory(at: directory, withIntermediateDirectories: true,
                                attributes: [.posixPermissions: NSNumber(value: 0o700)])
-        try fm.setAttributes([.posixPermissions: NSNumber(value: 0o700)],
-                             ofItemAtPath: directory.path)
+        try? fm.setAttributes([.posixPermissions: NSNumber(value: 0o700)],
+                              ofItemAtPath: directory.path)
         let data = try JSONEncoder().encode(snapshot)
         guard data.count <= Self.maximumFileBytes else { throw ArchiveError.tooLarge }
         try data.write(to: fileURL, options: .atomic)
