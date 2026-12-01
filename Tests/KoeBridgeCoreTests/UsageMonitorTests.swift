@@ -3,6 +3,21 @@ import Testing
 @testable import KoeBridgeCore
 
 struct UsageMonitorTests {
+    @Test func savesInExistingDirectoryWithPrivateFilePermissions() throws {
+        let url = file()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        var store = try UsageMonitorArchive(fileURL: url)
+        let now = Date()
+        let sample = EngineUsageSample(at: now, engine: .apple, audioSeconds: 1, outcome: .success)
+        try store.append(engineEvents: [sample], tokenEvents: [], now: now)
+        let reloaded = try UsageMonitorArchive(fileURL: url)
+        #expect(reloaded.engineEvents == [sample])
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    }
+
     @Test func recheckPurposeRoundTripsWithoutBreakingLegacyRecords() throws {
         let sample = EngineUsageSample(at: Date(), engine: .gemini, audioSeconds: 1,
                                        outcome: .success, purpose: .audioRecheck)

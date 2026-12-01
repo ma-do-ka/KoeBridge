@@ -3,6 +3,20 @@ import Testing
 @testable import KoeBridgeCore
 
 struct RecentTranscriptArchiveTests {
+    @Test func savesInExistingDirectoryWithPrivateFilePermissions() throws {
+        let url = temporaryArchiveURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        var store = try RecentTranscriptArchive(fileURL: url)
+        let record = TranscriptRecord(engine: "Gemini", text: "test", isPartial: false, delivery: .pending)
+        try store.insert(record)
+        let reloaded = try RecentTranscriptArchive(fileURL: url)
+        #expect(reloaded.entries == [record])
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    }
+
     @Test func outOfOrderRecognitionStillShowsNewestRecordingFirst() throws {
         let url = temporaryArchiveURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

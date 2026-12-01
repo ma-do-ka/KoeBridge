@@ -239,8 +239,8 @@ public struct RecentTranscriptArchive {
         let directory = fileURL.deletingLastPathComponent()
         try manager.createDirectory(at: directory, withIntermediateDirectories: true,
                                     attributes: [.posixPermissions: NSNumber(value: 0o700)])
-        try manager.setAttributes([.posixPermissions: NSNumber(value: 0o700)],
-                                  ofItemAtPath: directory.path)
+        try? manager.setAttributes([.posixPermissions: NSNumber(value: 0o700)],
+                                   ofItemAtPath: directory.path)
         try data.write(to: fileURL, options: .atomic)
         try manager.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
                                   ofItemAtPath: fileURL.path)

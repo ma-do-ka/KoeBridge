@@ -43,7 +43,7 @@ import KoeBridgeCore
             let manager = FileManager.default
             try manager.createDirectory(at: directory, withIntermediateDirectories: true,
                                         attributes: [.posixPermissions: 0o700])
-            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
             let file = url(for: record)
             try PCM16WAV.encode(pcm).write(to: file, options: .atomic)
             try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)

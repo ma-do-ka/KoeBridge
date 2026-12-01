@@ -54,6 +54,23 @@ import KoeBridgeCore
 }
 
 @MainActor struct RetainedAudioStoreTests {
+    @Test func savesInExistingDirectoryWithPrivateFilePermissions() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = RetainedAudioStore(directory: root.appendingPathComponent("audio"))
+        try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
+        var history = TranscriptHistoryStore(fileURL: root.appendingPathComponent("history.json"))
+        history.remember("text", isPartial: false, delivery: .reviewRequired, engine: "test")
+        let record = try #require(history.entries.first)
+        let pcm = Data([1, 0])
+        store.write(pcm: pcm, record: record, history: &history)
+        let file = store.directory.appendingPathComponent(record.id.uuidString + ".wav")
+        #expect(history.entries.first?.audioAsset?.relativeFileName == file.lastPathComponent)
+        #expect(try Data(contentsOf: file) == PCM16WAV.encode(pcm))
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    }
+
     @Test func launchAndLaterSweepsWaitForReadableHistory() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
