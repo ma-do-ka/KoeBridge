@@ -240,6 +240,7 @@ struct KoeBridgeSelfTest {
         await run("AudioActivityEvidenceTests.ambientNoiseAndClickRequireReview", { AudioActivityEvidenceTests().ambientNoiseAndClickRequireReview() })
         await run("AudioActivityEvidenceTests.speechAndWhisperCanBeInput", { AudioActivityEvidenceTests().speechAndWhisperCanBeInput() })
         await run("AudioActivityEvidenceTests.weakSpeechCannotBeThrownAway", { AudioActivityEvidenceTests().weakSpeechCannotBeThrownAway() })
+        await run("AudioActivityEvidenceTests.cloudTranscriptCorroboratesSpeech", { AudioActivityEvidenceTests().cloudTranscriptCorroboratesSpeech() })
         await run("AudioActivityEvidenceTests.invalidPCMDoesNotAuthorizeInput", { AudioActivityEvidenceTests().invalidPCMDoesNotAuthorizeInput() })
         await run("AudioDurationTests.immediateSecondPressDoesNotWaitForCloudFinal", { AudioDurationTests().immediateSecondPressDoesNotWaitForCloudFinal() })
         await run("AudioDurationTests.rapidEmptyInputIsNeutralButSpeechAndLossRemainReal", { AudioDurationTests().rapidEmptyInputIsNeutralButSpeechAndLossRemainReal() })
