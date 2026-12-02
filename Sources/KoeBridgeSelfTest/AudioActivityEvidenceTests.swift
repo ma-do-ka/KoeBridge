@@ -108,6 +108,30 @@ struct AudioActivityEvidenceTests {
         check(pending.finish(proof: SpeechVerification(), isDigitalSilence: false) == audio)
         check(pending.finish(proof: proof(), isDigitalSilence: false) == nil)
     }
+    func cloudTranscriptCorroboratesSpeech() {
+        let uncertain = sample(modulatedTone(0.03))
+        check(uncertain.classification == .uncertain)
+        let verified = uncertain.withSpeechVerification(proof())
+        check(verified.classification == .activity)
+        let silence = sample(Array(repeating: 0, count: 48_000))
+        check(silence.classification == .nearSilence)
+        let unavailable = sample(Array(repeating: 0.008, count: 200))
+        check(unavailable.classification == .unavailable)
+        // A non-empty cloud transcript is itself speech corroboration: the
+        // on-device classifier's veto alone cannot hold the take.
+        check(!AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .cloud, hasTranscript: true))
+        check(!AudioActivityPolicy.requiresReview(verified, transcriptSource: .cloud, hasTranscript: true))
+        // Exact digital silence and unusable evidence stay fail-closed.
+        check(AudioActivityPolicy.requiresReview(silence, transcriptSource: .cloud, hasTranscript: true))
+        check(AudioActivityPolicy.requiresReview(unavailable, transcriptSource: .cloud, hasTranscript: true))
+        // Apple on-device results — primary or rescue — keep the veto.
+        check(AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .onDevice, hasTranscript: true))
+        check(!AudioActivityPolicy.requiresReview(verified, transcriptSource: .onDevice, hasTranscript: true))
+        // An empty or absent transcript corroborates nothing.
+        check(AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .cloud, hasTranscript: false))
+        check(AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .none, hasTranscript: false))
+        check(AudioActivityPolicy.requiresReview(uncertain))
+    }
     func invalidPCMDoesNotAuthorizeInput() {
         var signal = modulatedTone(0.02)
         signal[500] = .nan

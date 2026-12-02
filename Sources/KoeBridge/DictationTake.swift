@@ -235,6 +235,16 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     var inputDiagnostics: InputDiagnosticTrace?
     var acousticEvidence = AudioActivityMeter().evidence
     var acousticReviewRequired = false
+    /// Provenance of the final transcript for the acoustic-review policy.
+    /// Apple on-device results — primary or rescue — never corroborate
+    /// speech; only a cloud engine's transcript can release the hold.
+    var transcriptSource: AudioActivityPolicy.TranscriptSource {
+        switch successfulEngine {
+        case .gemini, .amivoice: return .cloud
+        case .local: return .onDevice
+        case nil: return .none
+        }
+    }
     var resolvedAtUptime: TimeInterval?
 
     init(preferred: RecognitionMode, style: TranscriptionStyle, japaneseHint: Bool,

@@ -115,6 +115,30 @@ struct AudioActivityEvidenceTests {
         #expect(sample(samples).withSpeechVerification(proof()).classification == .uncertain)
         #expect(sample(Array(repeating: 0.008, count: 200)).classification == .unavailable)
     }
+    @Test func cloudTranscriptCorroboratesSpeech() {
+        let uncertain = sample(modulatedTone(0.03))
+        #expect(uncertain.classification == .uncertain)
+        let verified = uncertain.withSpeechVerification(proof())
+        #expect(verified.classification == .activity)
+        let silence = sample(Array(repeating: 0, count: 48_000))
+        #expect(silence.classification == .nearSilence)
+        let unavailable = sample(Array(repeating: 0.008, count: 200))
+        #expect(unavailable.classification == .unavailable)
+        // A non-empty cloud transcript is itself speech corroboration: the
+        // on-device classifier's veto alone cannot hold the take.
+        #expect(!AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .cloud, hasTranscript: true))
+        #expect(!AudioActivityPolicy.requiresReview(verified, transcriptSource: .cloud, hasTranscript: true))
+        // Exact digital silence and unusable evidence stay fail-closed.
+        #expect(AudioActivityPolicy.requiresReview(silence, transcriptSource: .cloud, hasTranscript: true))
+        #expect(AudioActivityPolicy.requiresReview(unavailable, transcriptSource: .cloud, hasTranscript: true))
+        // Apple on-device results — primary or rescue — keep the veto.
+        #expect(AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .onDevice, hasTranscript: true))
+        #expect(!AudioActivityPolicy.requiresReview(verified, transcriptSource: .onDevice, hasTranscript: true))
+        // An empty or absent transcript corroborates nothing.
+        #expect(AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .cloud, hasTranscript: false))
+        #expect(AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .none, hasTranscript: false))
+        #expect(AudioActivityPolicy.requiresReview(uncertain))
+    }
     @Test func pendingFailedAndTimedOutClassifiersNeverOpenTheGate() {
         let energy = sample(modulatedTone(0.02))
         #expect(AudioActivityPolicy.requiresReview(energy.withSpeechVerification(SpeechVerification())))

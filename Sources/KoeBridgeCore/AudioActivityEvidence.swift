@@ -93,12 +93,29 @@ public struct AudioActivityMeter {
     }
 }
 public enum AudioActivityPolicy {
+    /// What produced a take's final transcript. Only a cloud engine's
+    /// non-empty transcript is itself speech corroboration; an on-device
+    /// transcript is exactly what the acoustic veto exists to double-check.
+    public enum TranscriptSource: String, Sendable {
+        case cloud, onDevice, none
+    }
     public static func shouldDiscardQuietTake(_ evidence: AudioActivityEvidence,
                                                pcmBytes: Int, hasTranscript: Bool) -> Bool {
         evidence.classification == .nearSilence && pcmBytes >= 3_200 && !hasTranscript
     }
-    public static func requiresReview(_ evidence: AudioActivityEvidence) -> Bool {
-        evidence.classification != .activity
+    public static func requiresReview(_ evidence: AudioActivityEvidence,
+                                      transcriptSource: TranscriptSource = .none,
+                                      hasTranscript: Bool = false) -> Bool {
+        switch evidence.classification {
+        case .activity:
+            return false
+        // Exact digital silence and missing/unusable evidence stay
+        // fail-closed no matter which engine produced the text.
+        case .nearSilence, .unavailable:
+            return true
+        case .uncertain:
+            return !(transcriptSource == .cloud && hasTranscript)
+        }
     }
     public static func mayShowInterim(_ evidence: AudioActivityEvidence) -> Bool {
         evidence.classification == .activity

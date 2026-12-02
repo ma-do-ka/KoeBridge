@@ -1774,6 +1774,9 @@ import KoeBridgeEngines
                     let peak = capture.sessionPeakAmplitude
                     let evidence = capture.activityEvidence
                     take.acousticEvidence = evidence
+                    // Provisional hold: the delivering engine is not known
+                    // yet, so this is re-evaluated in transmit once the
+                    // transcript's provenance is known.
                     take.acousticReviewRequired = AudioActivityPolicy.requiresReview(evidence)
                     let hasObservedText = !take.recoverableText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     let acousticToken: InputDiagnosticEvent.Token
@@ -1968,6 +1971,16 @@ import KoeBridgeEngines
             guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AppleLocalTranscriber.LocalError.empty(nil)
             }
+            // The capture-stop hold was provisional: a non-empty cloud
+            // transcript corroborates speech on its own, while near-silence
+            // and missing evidence stay fail-closed for every engine.
+            let acousticHold = AudioActivityPolicy.requiresReview(
+                take.acousticEvidence, transcriptSource: take.transcriptSource,
+                hasTranscript: true)
+            if acousticHold != take.acousticReviewRequired {
+                DiagnosticLog.recordMicrophoneEvidence("cloud transcript released acoustic hold; classification=\(take.acousticEvidence.classification.rawValue) engine=\(take.successfulEngine?.rawValue ?? "unknown")")
+            }
+            take.acousticReviewRequired = acousticHold
             if take.voiceCommandsEnabled, take.transformSelection == nil, !take.isFixLastInput {
                 take.commandCandidate = VoiceCommandMatcher.match(text: result, enabled: take.enabledVoiceCommands)
             }
