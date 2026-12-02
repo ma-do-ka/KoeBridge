@@ -2,8 +2,9 @@ import Foundation
 
 /// Presentation-only totals of primary recognition attempts, including all outcomes.
 public enum UsageSummary {
-    /// Google's published blended estimate for gemini-3.5-transcribe-live,
-    /// audio input + text output. Estimate only, not a billing calculation.
+    /// Google's published blended estimate for gemini-4-live: audio input
+    /// $0.005/min plus text output $4.50/1M tokens ≈ $0.009/min.
+    /// Estimate only, not a billing calculation.
     public static let blendedUSDPerMinute = 0.009
 
     /// AmiVoice Cloud Platform monthly free VAD-detected speech allowance per individual engine (60 min).

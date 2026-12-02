@@ -1,13 +1,13 @@
 # KoeBridge：Gemini API利用料金の目安
 
-2026年11月6日時点の参考資料。KoeBridgeが使用するモデルは **Gemini 3.5 Transcribe Live**（gemini-3.5-transcribe-live）です。
+2026年12月3日時点の参考資料。KoeBridgeが使用するモデルは **Gemini 4 Live**（gemini-4-live）です。
 
 ## Google公式の有料枠の参考単価
 
-2026年11月6日に確認したGoogle Gemini API公式料金表：
+2026年12月3日に確認したGoogle Gemini API公式料金表：
 
-- 音声入力：100万トークンあたり **3.50 USD**、参考値 **約0.005 USD/分**
-- 文字出力（思考トークンを含む）：100万トークンあたり **21 USD**、参考値 **約0.004 USD/分**
+- 音声入力：100万トークンあたり **3.00 USD**、参考値 **約0.005 USD/分**
+- 文字出力：100万トークンあたり **4.50 USD**、標準的な出力量の参考値 **約0.004 USD/分**
 - 標準的な出力量を仮定した音声文字起こしの合計：**約0.009 USD/分**
 
 出典：[Gemini API公式料金](https://ai.google.dev/gemini-api/docs/pricing?hl=ja)

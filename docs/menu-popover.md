@@ -30,7 +30,7 @@ Gemini and Apple PCM durations (including silence); Gemini fallback and Apple sa
 remain separate attempts as recorded. No usage recording or storage is changed.
 
 Estimated cost uses Gemini primary seconds / 60 × $0.009/minute: Google's published
-blended estimate for gemini-3.5-transcribe-live audio input plus text output. This is
+blended estimate for gemini-4-live audio input plus text output. This is
 an estimate only, not token billing, an invoice, or a price for optional rechecks.
 Apple seconds do not contribute to the estimate. The cost is displayed to two decimal
 places, and audio minutes to zero decimal places. With no events the chart shows an
