@@ -2095,6 +2095,103 @@ import KoeBridgeCore
             }
         }
     }
+
+    /// A fully asleep Chromium tree answers .noValue on every AX query. The
+    /// wake sets both opt-ins once, then the retried pass resolves normally.
+    @Test func lazyTreeSignatureSetsWakeOptInsOnceThenResolves() async {
+        let f = Fixture()
+        f.recover()
+        var asleep = true
+        var sets: [String] = []
+        let t = rootTransport(f) { reads, _, _ in
+            let attribute = reads.attribute
+            reads.attribute = { element, name, operation, scope, timeout, trace, stage in
+                if asleep { return Read(value: nil, status: .noValue) }
+                return attribute(element, name, operation, scope, timeout, trace, stage)
+            }
+            reads.setAttribute = { _, name, _ in
+                sets.append(name as String)
+                asleep = false
+                return .success
+            }
+        }
+        let report = await TextInsertion.deliver("x", to: nil, transport: t)
+        #expect(report.outcome == .inserted && f.posts == 1 && f.captures == 1)
+        #expect(sets == ["AXManualAccessibility", "AXEnhancedUserInterface"])
+    }
+
+    /// The same signature with no rescue: the opt-ins are set once per
+    /// resolution call and the unavailable result stays fail-closed.
+    @Test func wakeAttemptedOnLazyTreeStillUnavailableStaysBlocked() async {
+        let f = Fixture()
+        f.recover()
+        var sets: [String] = []
+        let t = rootTransport(f) { reads, _, _ in
+            let attribute = reads.attribute
+            reads.attribute = { element, name, operation, scope, timeout, trace, stage in
+                if operation == .focusedElement || operation == .focusedWindow {
+                    return Read(value: nil, status: .noValue)
+                }
+                return attribute(element, name, operation, scope, timeout, trace, stage)
+            }
+            reads.setAttribute = { _, name, _ in sets.append(name as String); return .success }
+        }
+        let report = await TextInsertion.deliver("x", to: nil, transport: t)
+        #expect(report.outcome == .focusChanged && report.reason == "focused_element_unavailable_on_recheck")
+        #expect(f.posts == 0 && f.slots == [0.025])
+        // Preflight recheck resolves again from scratch: one wake attempt each.
+        #expect(sets == ["AXManualAccessibility", "AXEnhancedUserInterface",
+                        "AXManualAccessibility", "AXEnhancedUserInterface"])
+    }
+
+    /// A timeout or hard error on a focused-element read is not the lazy-tree
+    /// signature; the wake opt-ins must never be written.
+    @Test func nonLazyFocusedFailuresNeverTriggerWake() async {
+        for failure in [AXError.cannotComplete, AXError.failure] {
+            let f = Fixture()
+            f.recover()
+            var sets: [String] = []
+            let t = rootTransport(f) { reads, _, _ in
+                let attribute = reads.attribute
+                reads.attribute = { element, name, operation, scope, timeout, trace, stage in
+                    if operation == .focusedElement { return Read(value: nil, status: failure) }
+                    return attribute(element, name, operation, scope, timeout, trace, stage)
+                }
+                reads.setAttribute = { _, name, _ in sets.append(name as String); return .success }
+            }
+            let report = await TextInsertion.deliver("x", to: nil, transport: t)
+            #expect(report.outcome == .focusChanged && report.reason == "focused_element_unavailable_on_recheck")
+            #expect(f.posts == 0 && sets.isEmpty)
+        }
+    }
+
+    /// Any pass that already resolves (direct, system root, or the existing
+    /// focused-window awaken) must not touch the wake opt-ins at all.
+    @Test func resolvedFocusPassesNeverAttemptWake() async {
+        enum Rescue: CaseIterable { case application, system, window }
+        for rescue in Rescue.allCases {
+            let f = Fixture()
+            f.recover()
+            var sets = 0
+            let t = rootTransport(f) { reads, _, _ in
+                let attribute = reads.attribute
+                reads.attribute = { element, name, operation, scope, timeout, trace, stage in
+                    if operation == .focusedElement {
+                        switch (rescue, scope) {
+                        case (.system, .application), (.window, .application), (.window, .system):
+                            return Read(value: nil, status: .noValue)
+                        default: break
+                        }
+                    }
+                    return attribute(element, name, operation, scope, timeout, trace, stage)
+                }
+                reads.setAttribute = { _, _, _ in sets += 1; return .success }
+            }
+            let report = await TextInsertion.deliver("x", to: nil, transport: t)
+            #expect(report.outcome == .inserted && f.posts == 1 && f.captures == 1)
+            #expect(sets == 0)
+        }
+    }
 }
 
 // Isolate single-delivery transport fixtures from each other while exercising the production gate.
