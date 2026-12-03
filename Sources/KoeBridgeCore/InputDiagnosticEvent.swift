@@ -148,6 +148,8 @@ public struct InputDiagnosticEvent: Equatable, Sendable {
         case focusedWindow = "focused_window"
         case selectedRange = "selected_range"
         case selectedMarker = "selected_marker"
+        case manualAccessibility = "manual_accessibility"
+        case enhancedUserInterface = "enhanced_user_interface"
         case role, editable, subrole, value, owner, rebased, blocked, unchanged
         case title, fieldDescription = "description", placeholder
         case verified, unconfirmed, partial, cancelled, skipped

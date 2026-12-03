@@ -183,36 +183,75 @@ import KoeBridgeCore
             guard owner.pid == pid else { return stopOnOwnerMismatch ? .ownerChanged : .unavailable }
             return .found(candidate, system: scope == .system)
         }
-        var mayAwakenViaWindow = true
-        for (root, scope) in [(app, Token.application), (system, Token.system)] {
-            let read = reads.attribute(root, kAXFocusedUIElementAttribute as CFString, .focusedElement, scope, timeout, diagnostics, stage)
-            let resolved = validated(read, scope: scope)
+        // The Chromium lazy-tree signature: every focused-element read in the
+        // pass returned nothing with .noValue / .attributeUnsupported. A value,
+        // timeout, or hard error on any of them disqualifies the wake retry.
+        func lazilyFailed(_ read: AttributeRead) -> Bool {
+            read.value == nil && (read.status == .noValue || read.status == .attributeUnsupported)
+        }
+        func focusPass() -> (resolution: FocusResolution, lazyTree: Bool) {
+            var lazyTree = true
+            for (root, scope) in [(app, Token.application), (system, Token.system)] {
+                let read = reads.attribute(root, kAXFocusedUIElementAttribute as CFString, .focusedElement, scope, timeout, diagnostics, stage)
+                lazyTree = lazyTree && lazilyFailed(read)
+                let resolved = validated(read, scope: scope)
+                switch resolved {
+                case .found, .ownerChanged: return (resolved, lazyTree)
+                case .unavailable: break
+                }
+            }
+            // In Chromium/Electron apps, querying kAXFocusedWindowAttribute awakens
+            // lazy renderer accessibility trees when kAXFocusedUIElementAttribute
+            // initially returns .noValue / .attributeUnsupported on the application and system roots.
+            guard lazyTree else { return (.unavailable, false) }
+            let windowRead = reads.attribute(app, kAXFocusedWindowAttribute as CFString, .focusedWindow, .application, timeout, diagnostics, stage)
+            guard windowRead.status == .success, let windowCandidate = windowRead.value,
+                  CFGetTypeID(windowCandidate) == AXUIElementGetTypeID() else {
+                return (.unavailable, windowRead.status == .success || lazilyFailed(windowRead))
+            }
+            let windowElement = unsafeBitCast(windowCandidate, to: AXUIElement.self)
+            let windowFocus = reads.attribute(windowElement, kAXFocusedUIElementAttribute as CFString, .focusedElement, .focusedWindow, timeout, diagnostics, stage)
+            lazyTree = lazyTree && lazilyFailed(windowFocus)
+            let resolved = validated(windowFocus, scope: .focusedWindow)
             switch resolved {
-            case .found, .ownerChanged: return resolved
+            case .found, .ownerChanged: return (resolved, lazyTree)
             case .unavailable: break
             }
-            if read.value != nil || (read.status != .noValue && read.status != .attributeUnsupported) {
-                mayAwakenViaWindow = false
+            guard lazilyFailed(windowFocus) else { return (.unavailable, false) }
+            let reawakenedApp = reads.attribute(app, kAXFocusedUIElementAttribute as CFString, .focusedElement, .application, timeout, diagnostics, stage)
+            lazyTree = lazyTree && lazilyFailed(reawakenedApp)
+            return (validated(reawakenedApp, scope: .application), lazyTree)
+        }
+        let first = focusPass()
+        guard case .unavailable = first.resolution, first.lazyTree else { return first.resolution }
+        // Chromium keeps its web-content accessibility tree asleep until an
+        // assistive client opts in. Set both switches once per resolution and
+        // replay the same pass; a still-asleep tree stays fail-closed. The
+        // flags are intentionally left set so the tree stays awake.
+        let began = diagnostics.map { _ in ProcessInfo.processInfo.systemUptime }
+        _ = AXUIElementSetMessagingTimeout(app, min(timeout, 0.05))
+        let manualStatus = reads.setAttribute(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        let enhancedStatus = reads.setAttribute(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        let retry = focusPass()
+        if let diagnostics, let began {
+            let outcome: Token
+            switch retry.resolution {
+            case .found: outcome = .ok
+            case .ownerChanged: outcome = .different
+            case .unavailable: outcome = .unavailable
+            }
+            let elapsed = Self.elapsedMilliseconds(since: began)
+            for (operation, status) in [(Token.manualAccessibility, manualStatus),
+                                        (Token.enhancedUserInterface, enhancedStatus)] {
+                diagnostics.record(.ax, stage: stage, [
+                    .operation: .token(operation), .scope: .token(.application),
+                    .error: .integer(Int(status.rawValue)),
+                    .outcome: .token(outcome),
+                    .elapsedMS: .integer(elapsed)
+                ])
             }
         }
-        // In Chromium/Electron apps, querying kAXFocusedWindowAttribute awakens
-        // lazy renderer accessibility trees when kAXFocusedUIElementAttribute
-        // initially returns .noValue / .attributeUnsupported on the application and system roots.
-        guard mayAwakenViaWindow else { return .unavailable }
-        let windowRead = reads.attribute(app, kAXFocusedWindowAttribute as CFString, .focusedWindow, .application, timeout, diagnostics, stage)
-        guard windowRead.status == .success, let windowCandidate = windowRead.value,
-              CFGetTypeID(windowCandidate) == AXUIElementGetTypeID() else { return .unavailable }
-        let windowElement = unsafeBitCast(windowCandidate, to: AXUIElement.self)
-        let windowFocus = reads.attribute(windowElement, kAXFocusedUIElementAttribute as CFString, .focusedElement, .focusedWindow, timeout, diagnostics, stage)
-        let resolved = validated(windowFocus, scope: .focusedWindow)
-        switch resolved {
-        case .found, .ownerChanged: return resolved
-        case .unavailable: break
-        }
-        guard windowFocus.value == nil,
-              windowFocus.status == .noValue || windowFocus.status == .attributeUnsupported else { return .unavailable }
-        let reawakenedApp = reads.attribute(app, kAXFocusedUIElementAttribute as CFString, .focusedElement, .application, timeout, diagnostics, stage)
-        return validated(reawakenedApp, scope: .application)
+        return retry.resolution
     }
 
     /// Distinguish a legitimate absent subrole from a failed or mistyped read.
@@ -774,6 +813,10 @@ import KoeBridgeCore
                                    Float, InputDiagnosticTrace?, InputDiagnosticEvent.Stage) -> AttributeRead = {
             InsertionTarget.copyAX($0, name: $1, operation: $2, scope: $3, timeout: $4,
                                    diagnostics: $5, stage: $6)
+        }
+        // Chromium/Electron tree wake opt-ins; the caller ignores the status.
+        var setAttribute: @MainActor (AXUIElement, CFString, CFTypeRef) -> AXError = {
+            AXUIElementSetAttributeValue($0, $1, $2)
         }
     }
 
