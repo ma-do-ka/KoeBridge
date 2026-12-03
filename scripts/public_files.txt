@@ -74,6 +74,7 @@ Sources/KoeBridge/SettingsSnippetsPage.swift
 Sources/KoeBridge/SettingsSupportPages.swift
 Sources/KoeBridge/SettingsTransformPresets.swift
 Sources/KoeBridge/SettingsView.swift
+Sources/KoeBridge/SettingsVocabularyEditor.swift
 Sources/KoeBridge/SettingsVocabularyManagement.swift
 Sources/KoeBridge/SettingsVoicePage.swift
 Sources/KoeBridge/StatusPopoverView.swift
