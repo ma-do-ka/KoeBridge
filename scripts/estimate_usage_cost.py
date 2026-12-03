@@ -19,7 +19,7 @@ from typing import Any
 JST = timezone(timedelta(hours=9))
 APPLE_EPOCH = datetime(2001, 1, 1, tzinfo=timezone.utc)
 DEFAULT_PATH = Path.home() / "Library/Application Support/KoeBridge/usage-monitor.json"
-USD_PER_MINUTE = 0.009  # Google Gemini 4 Live, paid-tier illustration
+USD_PER_MINUTE = 0.009  # Google Gemini 3.5 Transcribe Live, paid-tier illustration
 AMIVOICE_NOLOG_JPY_PER_SECOND = 0.04125  # AmiVoice WebSocket/Sync nolog General (tax-included)
 AMIVOICE_FREE_SECONDS_PER_MONTH = 3600.0  # 60 min/month free VAD speech per individual engine
 AMIVOICE_SPEECH_TOLERANCE_SECONDS = 5.0
@@ -201,7 +201,7 @@ def amivoice_monthly_summary(rows: dict[str, dict[str, Any]]) -> list[dict[str, 
 def render(rows: dict[str, dict[str, Any]], rate: float | None = None, days: int = 30) -> str:
     lines = [
         "KoeBridge ローカル利用統計（直近" + str(days) + "日、日本時間）",
-        "Gemini 4 Live: 有料枠の概算 $0.009/音声1分（典型的な文字出力量を仮定）",
+        "Gemini 3.5 Transcribe Live: 有料枠の概算 $0.009/音声1分（典型的な文字出力量を仮定）",
         "AmiVoice API (nolog/汎用): エンジンごとに月60分（3,600秒）のVAD発話無料枠、超過分 ¥0.04125/発話秒（税込・¥2.475/分）",
         "日付 | Gemini回数 | Gemini分 | AmiVoice回数 | AmiVoice音声分 | Apple回数 | 自動切替 | 報告トークン | Live概算USD" + (" | Live概算JPY" if rate is not None else "")
     ]

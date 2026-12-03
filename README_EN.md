@@ -38,7 +38,7 @@ You can begin another recording immediately after stopping the previous one. If 
 
 | Feature | What it does |
 | --- | --- |
-| Speech engines | Gemini 4 Live (your API key and internet required) or Apple on-device recognition on supported Macs |
+| Speech engines | Gemini 3.5 Transcribe Live (your API key and internet required) or Apple on-device recognition on supported Macs |
 | Dictation controls | One shortcut starts and stops recording; selectable keys include F8 and right Command |
 | Continuous dictation | Starts another take immediately; preserves result order and checks destination safety |
 | Transcription style | Verbatim, readable, or AI-agent instruction formatting; no accuracy guarantee |
