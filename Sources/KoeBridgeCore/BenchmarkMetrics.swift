@@ -405,10 +405,10 @@ public enum BenchmarkCost {
     public static let amiVoiceNologJPYPerSpeechMinute: Double = 2.475
     /// Published Gemini Live blended reference rate ($0.009 / audio-min).
     public static let geminiBlendedUSDPerMinute: Double = UsageSummary.blendedUSDPerMinute
-    /// Published Gemini Live audio input token rate ($3.00 / 1M prompt tokens).
-    public static let geminiPromptUSDPerMillionTokens: Double = 3.00
-    /// Published Gemini Live output token rate ($4.50 / 1M candidate tokens).
-    public static let geminiCandidateUSDPerMillionTokens: Double = 4.50
+    /// Published Gemini Live audio input token rate ($3.50 / 1M prompt tokens).
+    public static let geminiPromptUSDPerMillionTokens: Double = 3.50
+    /// Published Gemini Live output token rate including thinking tokens ($21.00 / 1M candidate tokens).
+    public static let geminiCandidateUSDPerMillionTokens: Double = 21.00
 
     /// Per-engine AmiVoice monthly speech quota split into free tier and marginal paid usage.
     public struct AmiVoiceQuota: Equatable, Sendable {
@@ -520,7 +520,7 @@ public enum BenchmarkCost {
     }
 
     /// Gemini Live token-derived USD estimate:
-    /// `promptTokens × $3.00/1M + candidateTokens × $4.50/1M`.
+    /// `promptTokens × $3.50/1M + candidateTokens × $21.00/1M`.
     public static func geminiTokenCostUSD(promptTokens: Int, candidateTokens: Int) -> Double {
         let safePrompt = max(0, promptTokens)
         let safeCandidates = max(0, candidateTokens)

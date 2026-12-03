@@ -311,10 +311,10 @@ struct BenchmarkMetricsTests {
         check(approxEqual(BenchmarkCost.geminiBlendedCostJPY(audioSeconds: 60, usdToJPY: 150), 1.35))
 
         let tokenUSD = BenchmarkCost.geminiTokenCostUSD(promptTokens: 100_000, candidateTokens: 10_000)
-        check(approxEqual(tokenUSD, 0.345))
-        check(approxEqual(BenchmarkCost.geminiTokenCostJPY(promptTokens: 100_000, candidateTokens: 10_000), 54.51))
-        check(approxEqual(BenchmarkCost.geminiTokenCostJPY(promptTokens: 100_000, candidateTokens: 10_000, usdToJPY: 150), 51.75))
-        check(approxEqual(BenchmarkCost.geminiTokenJPYPerAudioMinute(promptTokens: 100_000, candidateTokens: 10_000, wallAudioSeconds: 60), 54.51))
+        check(approxEqual(tokenUSD, 0.56))
+        check(approxEqual(BenchmarkCost.geminiTokenCostJPY(promptTokens: 100_000, candidateTokens: 10_000), 88.48))
+        check(approxEqual(BenchmarkCost.geminiTokenCostJPY(promptTokens: 100_000, candidateTokens: 10_000, usdToJPY: 150), 84.0))
+        check(approxEqual(BenchmarkCost.geminiTokenJPYPerAudioMinute(promptTokens: 100_000, candidateTokens: 10_000, wallAudioSeconds: 60), 88.48))
         check(BenchmarkCost.geminiTokenJPYPerAudioMinute(promptTokens: 100_000, candidateTokens: 10_000, wallAudioSeconds: 0) == 0.0)
 
         let fullEstimate = BenchmarkCost.geminiEstimate(audioSeconds: 60, promptTokens: 100_000, candidateTokens: 10_000)
@@ -322,8 +322,8 @@ struct BenchmarkMetricsTests {
         check(approxEqual(fullEstimate.blendedJPY, 1.422))
         let fullTokenUSD = try require(fullEstimate.tokenUSD)
         let fullTokenJPY = try require(fullEstimate.tokenJPY)
-        check(approxEqual(fullTokenUSD, 0.345))
-        check(approxEqual(fullTokenJPY, 54.51))
+        check(approxEqual(fullTokenUSD, 0.56))
+        check(approxEqual(fullTokenJPY, 88.48))
 
         let partialEstimate = BenchmarkCost.geminiEstimate(audioSeconds: 60, promptTokens: 100_000, candidateTokens: nil)
         check(partialEstimate.tokenUSD == nil && partialEstimate.tokenJPY == nil)

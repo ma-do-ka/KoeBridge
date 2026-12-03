@@ -17,7 +17,7 @@ public enum TranscribeEvent: Equatable, Sendable {
 }
 
 public enum GeminiWire {
-    public static let modelID = "gemini-4-live"
+    public static let modelID = "gemini-3.5-transcribe-live"
     public static let endpoint = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
     // Backwards-compatible entry point for existing callers and tests.
