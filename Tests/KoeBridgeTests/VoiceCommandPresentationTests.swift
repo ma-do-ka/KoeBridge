@@ -4,6 +4,43 @@ import Testing
 @testable import KoeBridge
 
 @MainActor struct VoiceCommandPresentationTests {
+    @Test func shortcutTablesPreservePersistedValuesAndKeyBindings() throws {
+        let actions = ["recording", "transformSelection", "translateSelection", "fixLastInput"]
+        #expect(ShortcutAction.allCases.map(\.rawValue) == actions)
+        for (action, rawValue) in zip(ShortcutAction.allCases, actions) {
+            #expect(ShortcutAction(rawValue: rawValue) == action)
+        }
+
+        let bindings: [(raw: String, key: Int, modifierKey: Int?, mask: Int, eventTap: Bool)] = [
+            ("controlOptionSpace", 49, nil, 0x1800, false),
+            ("controlShiftSpace", 49, nil, 0x1200, false),
+            ("rightCommand", 54, 54, 0, true),
+            ("rightOption", 61, 61, 0, true),
+            ("rightControl", 62, 62, 0, true),
+            ("rightShift", 60, 60, 0, true),
+            ("fnKey", 63, 63, 0, true),
+            ("fnSpace", 49, nil, 0, true),
+            ("f5", 96, nil, 0, false),
+            ("f6", 97, nil, 0, false),
+            ("f7", 98, nil, 0, false),
+            ("f8", 100, nil, 0, false),
+            ("f9", 101, nil, 0, false),
+            ("f10", 109, nil, 0, false),
+            ("f11", 103, nil, 0, false),
+            ("f12", 111, nil, 0, false),
+            ("f13", 105, nil, 0, false),
+        ]
+        #expect(RecordingShortcut.allCases.map(\.rawValue) == bindings.map { $0.raw })
+        for binding in bindings {
+            let shortcut = try #require(RecordingShortcut(rawValue: binding.raw))
+            #expect(shortcut.rawValue == binding.raw)
+            #expect(shortcut.keyCode == UInt32(binding.key))
+            #expect(shortcut.modifierKeyCode == binding.modifierKey)
+            #expect(shortcut.modifiers == UInt32(binding.mask))
+            #expect(shortcut.usesEventTap == binding.eventTap)
+        }
+    }
+
     @Test func commandGateReasonsUseJapaneseDetail() {
         for token in ["suppressed", "acoustic_review_required", "review_required", "review_incomplete",
                       "review_command_mismatch", "automatic_input_disabled"] {
