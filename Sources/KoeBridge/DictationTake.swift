@@ -15,7 +15,7 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     }
     var label: String {
         switch self {
-        case .gemini: return "Gemini 3.5 Transcribe Live"
+        case .gemini: return "Gemini 4 Live"
         case .amivoice: return "AmiVoice API"
         case .local: return "Apple オンデバイス（無料）"
         }

@@ -386,12 +386,12 @@ struct BenchmarkMetricsTests {
         #expect(approxEqual(BenchmarkCost.geminiBlendedJPYPerAudioMinute(), 1.422))
         #expect(approxEqual(BenchmarkCost.geminiBlendedCostJPY(audioSeconds: 60, usdToJPY: 150), 1.35))
 
-        // 100,000 prompt × $3.50/1M ($0.35) + 10,000 candidates × $21.00/1M ($0.21) = $0.56.
+        // 100,000 prompt × $3.00/1M ($0.30) + 10,000 candidates × $4.50/1M ($0.045) = $0.345.
         let tokenUSD = BenchmarkCost.geminiTokenCostUSD(promptTokens: 100_000, candidateTokens: 10_000)
-        #expect(approxEqual(tokenUSD, 0.56))
-        #expect(approxEqual(BenchmarkCost.geminiTokenCostJPY(promptTokens: 100_000, candidateTokens: 10_000), 88.48))
-        #expect(approxEqual(BenchmarkCost.geminiTokenCostJPY(promptTokens: 100_000, candidateTokens: 10_000, usdToJPY: 150), 84.0))
-        #expect(approxEqual(BenchmarkCost.geminiTokenJPYPerAudioMinute(promptTokens: 100_000, candidateTokens: 10_000, wallAudioSeconds: 60), 88.48))
+        #expect(approxEqual(tokenUSD, 0.345))
+        #expect(approxEqual(BenchmarkCost.geminiTokenCostJPY(promptTokens: 100_000, candidateTokens: 10_000), 54.51))
+        #expect(approxEqual(BenchmarkCost.geminiTokenCostJPY(promptTokens: 100_000, candidateTokens: 10_000, usdToJPY: 150), 51.75))
+        #expect(approxEqual(BenchmarkCost.geminiTokenJPYPerAudioMinute(promptTokens: 100_000, candidateTokens: 10_000, wallAudioSeconds: 60), 54.51))
         #expect(BenchmarkCost.geminiTokenJPYPerAudioMinute(promptTokens: 100_000, candidateTokens: 10_000, wallAudioSeconds: 0) == 0.0)
 
         let fullEstimate = BenchmarkCost.geminiEstimate(audioSeconds: 60, promptTokens: 100_000, candidateTokens: 10_000)
@@ -399,8 +399,8 @@ struct BenchmarkMetricsTests {
         #expect(approxEqual(fullEstimate.blendedJPY, 1.422))
         let fullTokenUSD = try #require(fullEstimate.tokenUSD)
         let fullTokenJPY = try #require(fullEstimate.tokenJPY)
-        #expect(approxEqual(fullTokenUSD, 0.56))
-        #expect(approxEqual(fullTokenJPY, 88.48))
+        #expect(approxEqual(fullTokenUSD, 0.345))
+        #expect(approxEqual(fullTokenJPY, 54.51))
 
         let partialEstimate = BenchmarkCost.geminiEstimate(audioSeconds: 60, promptTokens: 100_000, candidateTokens: nil)
         #expect(partialEstimate.tokenUSD == nil)
