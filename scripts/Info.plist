@@ -24,6 +24,7 @@
 	<string>97</string>
 	<key>KoeBridgeReleaseLabel</key>
 	<string>1.1.42</string>
+
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>
