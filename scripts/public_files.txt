@@ -57,6 +57,7 @@ Sources/KoeBridge/MouseShortcutMonitor.swift
 Sources/KoeBridge/OutputVolumeGuard.swift
 Sources/KoeBridge/OutputVolumeHAL.swift
 Sources/KoeBridge/PreviewView.swift
+Sources/KoeBridge/RecordingShortcut.swift
 Sources/KoeBridge/RetainedAudioStore.swift
 Sources/KoeBridge/SettingsAmiVoicePage.swift
 Sources/KoeBridge/SettingsAppProfilesPage.swift
