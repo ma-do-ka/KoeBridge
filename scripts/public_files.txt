@@ -87,6 +87,7 @@ Sources/KoeBridge/Windows.swift
 Sources/KoeBridgeAudioTap/InputTap.m
 Sources/KoeBridgeAudioTap/include/KoeBridgeAudioTap.h
 Sources/KoeBridgeCore/AmiVoiceDictionary.swift
+Sources/KoeBridgeCore/AmiVoiceDictionarySnapshotBuilder.swift
 Sources/KoeBridgeCore/AmiVoiceDictionarySyncEngine.swift
 Sources/KoeBridgeCore/AmiVoiceDictionarySyncMonitoring.swift
 Sources/KoeBridgeCore/AmiVoiceVocabularyManagement.swift
