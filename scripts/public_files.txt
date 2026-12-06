@@ -177,6 +177,7 @@ Sources/KoeBridgeCore/VocabularyPipeline.swift
 Sources/KoeBridgeCore/VocabularyReadingGeneration.swift
 Sources/KoeBridgeCore/VocabularySyncAdapter.swift
 Sources/KoeBridgeCore/VoiceCommands.swift
+Sources/KoeBridgeEngines/AmiVoiceSocketTransport.swift
 Sources/KoeBridgeEngines/AmiVoiceWebSocketConnection.swift
 Sources/KoeBridgeEngines/AppleLocalTranscriber.swift
 Sources/KoeBridgeEngines/EngineDiagnostics.swift
