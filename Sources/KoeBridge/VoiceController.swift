@@ -643,20 +643,10 @@ import KoeBridgeEngines
     @Published var retentionStatus = ""
     private let retainedAudio: RetainedAudioStore
     private var retentionGeneration = UUID()
-    private var replayTask: Task<Void, Never>?
-    private var replayLocal: LocalTranscribing?
-    private var replayAmiVoice: AmiVoiceWebSocketConnection?
-    static let amiVoiceReplayChunkBytes = 16 * 1_024
+    private let replaySession = HistoryReplaySession()
 
     static func streamReplayPCM(_ pcm: Data, through connection: AmiVoiceWebSocketConnection) async throws -> String {
-        for offset in stride(from: pcm.startIndex, to: pcm.endIndex, by: amiVoiceReplayChunkBytes) {
-            try Task.checkCancellation()
-            let end = min(offset + amiVoiceReplayChunkBytes, pcm.endIndex)
-            try await connection.sendAudio(Data(pcm[offset..<end]))
-            await Task.yield()
-        }
-        try Task.checkCancellation()
-        return try await connection.endAudioAndAwaitFinal()
+        try await HistoryReplaySession.streamReplayPCM(pcm, through: connection)
     }
 
     func clearRetainedAudio() {
@@ -681,84 +671,40 @@ import KoeBridgeEngines
     }
     func cancelReplay() {
         let wasRunning = replayRecordID != nil
-        replayJob = UUID()
-        replayTask?.cancel(); replayTask = nil
-        replayLocal?.cancel(); replayLocal = nil
-        replayAmiVoice?.cancel(); replayAmiVoice = nil
+        replaySession.cancel()
         replayRecordID = nil
         if wasRunning { replayStatus = "再文字起こしをキャンセルしました" }
     }
     func replay(_ record: TranscriptRecord, engine: RecognitionMode) {
         cancelReplay()
-        let job = UUID()
-        replayJob = job
-        replayRecordID = record.id
-        replayStatus = "音声から再文字起こし中…"
-        replayTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                if replayJob == job {
-                    replayRecordID = nil
-                    replayLocal?.cancel(); replayLocal = nil
-                    replayAmiVoice?.cancel(); replayAmiVoice = nil
-                    replayTask = nil
-                }
-            }
-            do {
-                let source = try retainedAudio.prepareRead(record.id, history: &historyStore)
-                let revision = historyRevision
-                let pcm: Data
-                do { pcm = try await source.loadOnWorker() }
-                catch {
-                    guard replayJob == job, !Task.isCancelled else { return }
-                    retainedAudio.handleReadFailure(error, source: source, history: &historyStore)
-                    throw error
-                }
-                guard replayJob == job, !Task.isCancelled,
-                      historyStore.entries.first(where: { $0.id == record.id })?.audioAsset == source.asset else { return }
-                if historyRevision == revision && retainedAudio.sweepIsReusable { updateRetentionStatus() } else { refreshRetainedAudio() }
-                guard replayJob == job, !Task.isCancelled else { return }
-                let text: String
-                switch engine {
-                case .local:
-                    guard pcm.count <= 50 * 32_000 else { throw RetainedAudioStore.ReplayError.localLimit }
-                    let local = makeLocalTranscriber()
-                    replayLocal = local
-                    try await local.start()
-                    for offset in stride(from: 0, to: pcm.count, by: 3_200) {
-                        try Task.checkCancellation()
-                        try await local.appendRecoveryPCM(pcm, range: offset..<min(offset + 3_200, pcm.count))
-                        await Task.yield()
-                    }
-                    text = try await local.endAudioAndAwaitFinal()
-                case .gemini:
-                    guard let key = loadKeyForUse(provider: .gemini) else { throw AppError.noKey }
-                    text = try await GeminiAudioRechecker.recognize(pcm16LE: pcm,
-                        vocabulary: currentAudioVocabulary, style: transcriptionStyle,
-                        japaneseHint: japaneseHint, apiKey: key, timeout: 60).text
-                case .amivoice:
-                    guard let key = loadKeyForUse(provider: .amivoice) else { throw AppError.noAmiVoiceKey }
-                    let connection = makeAmiVoiceConnectionInstance(apiKey: key, engine: amiVoiceEngine, vocabulary: currentAudioVocabulary)
-                    replayAmiVoice = connection
-                    defer {
-                        connection.cancel()
-                        if replayAmiVoice === connection { replayAmiVoice = nil }
-                    }
-                    text = try await Self.streamReplayPCM(pcm, through: connection)
-                }
-                try Task.checkCancellation()
-                guard replayJob == job, historyStore.entries.contains(where: { $0.id == record.id }) else { return }
-                let saved = historyStore.appendRetranscription(record.id, result: .init(engine: engine.label, text: text))
-                replayStatus = saved ? "再文字起こし結果を履歴に追加しました" : "再文字起こし結果は未保存です"
-            } catch {
-                DiagnosticLog.record("audio replay recognition failed; category=\(Self.failureCategory(error))")
-                if replayJob == job, !Task.isCancelled {
-                    replayStatus = Self.userFacingFailure(error, operation: "再文字起こし")
-                }
-            }
-        }
+        replaySession.replay(engine: engine, started: {
+            replayRecordID = record.id
+            replayStatus = "音声から再文字起こし中…"
+        }, collaborators: { [weak self] in
+            guard let self else { return nil }
+            return .init(
+                prepareRead: {
+                    let source = try self.retainedAudio.prepareRead(record.id, history: &self.historyStore)
+                    return (source, self.historyRevision)
+                },
+                handleReadFailure: { self.retainedAudio.handleReadFailure($0, source: $1, history: &self.historyStore) },
+                hasAsset: { asset in self.historyStore.entries.first(where: { $0.id == record.id })?.audioAsset == asset },
+                updateRetention: { revision in
+                    if self.historyRevision == revision && self.retainedAudio.sweepIsReusable { self.updateRetentionStatus() } else { self.refreshRetainedAudio() }
+                },
+                makeLocal: self.makeLocalTranscriber,
+                loadKey: self.loadKeyForUse(provider:),
+                vocabulary: { self.currentAudioVocabulary },
+                style: { self.transcriptionStyle },
+                japaneseHint: { self.japaneseHint },
+                makeAmiVoice: { self.makeAmiVoiceConnectionInstance(apiKey: $0, engine: self.amiVoiceEngine, vocabulary: self.currentAudioVocabulary) },
+                recordExists: { self.historyStore.entries.contains(where: { $0.id == record.id }) },
+                append: { self.historyStore.appendRetranscription(record.id, result: .init(engine: engine.label, text: $0)) },
+                setRecordID: { self.replayRecordID = $0 },
+                setStatus: { self.replayStatus = $0 }
+            )
+        })
     }
-    private var replayJob = UUID()
     private var currentAudioVocabulary: [String] {
         AgentVocabulary.terms(user: vocabulary.components(separatedBy: .newlines), learned: learnedTerms.map(\.term),
             registeredEnabled: registeredVocabularyEnabled, topicEnabled: topicVocabularyEnabled)
