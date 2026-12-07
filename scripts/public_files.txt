@@ -35,6 +35,7 @@ Sources/KoeBridge/GeminiAudioRechecker.swift
 Sources/KoeBridge/GeminiLivePrewarmer.swift
 Sources/KoeBridge/GeminiTextTransformer.swift
 Sources/KoeBridge/HistoryHoverPanel.swift
+Sources/KoeBridge/HistoryReplaySession.swift
 Sources/KoeBridge/HistoryView.swift
 Sources/KoeBridge/InputDiagnosticTrace.swift
 Sources/KoeBridge/InsertionTarget.swift
