@@ -941,14 +941,7 @@ final class MicrophoneCapture: @unchecked Sendable {
         }
     }
 
-    private func consume(_ target: AVAudioPCMBuffer) {
-        guard startupGate.acceptsBuffers, let floats = target.floatChannelData?.pointee else { return }
-        let n = Int(target.frameLength)
-        activityMeter.observe(UnsafeBufferPointer(start: floats, count: n))
-        let energy = activityMeter.evidence
-        var pcm = Data(count: n * 2)
-        var peak: Float = 0
-        pcm.withUnsafeMutableBytes { raw in
+    func convertPCM16(raw: UnsafeMutableRawBufferPointer, floats: UnsafeMutablePointer<Float>, n: Int, peak: inout Float) {
             guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
             for i in 0..<n {
                 let finite = floats[i].isFinite ? floats[i] : 0
@@ -959,6 +952,17 @@ final class MicrophoneCapture: @unchecked Sendable {
                 base[i * 2] = UInt8(truncatingIfNeeded: value)
                 base[i * 2 + 1] = UInt8(truncatingIfNeeded: Int(value) >> 8)
             }
+    }
+
+    private func consume(_ target: AVAudioPCMBuffer) {
+        guard startupGate.acceptsBuffers, let floats = target.floatChannelData?.pointee else { return }
+        let n = Int(target.frameLength)
+        activityMeter.observe(UnsafeBufferPointer(start: floats, count: n))
+        let energy = activityMeter.evidence
+        var pcm = Data(count: n * 2)
+        var peak: Float = 0
+        pcm.withUnsafeMutableBytes { raw in
+            convertPCM16(raw: raw, floats: floats, n: n, peak: &peak)
         }
         healthLock.lock()
         peakAmplitude = max(peakAmplitude, peak)
