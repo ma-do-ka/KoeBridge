@@ -696,6 +696,7 @@ import KoeBridgeEngines
         replayStatus = "音声から再文字起こし中…"
         replayTask = Task { [weak self] in
             guard let self else { return }
+            guard replayJob == job, !Task.isCancelled else { return }
             defer {
                 if replayJob == job {
                     replayRecordID = nil
