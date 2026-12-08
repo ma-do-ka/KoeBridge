@@ -792,7 +792,6 @@ enum ApplicationRelauncher {
     deinit {
         carbonReleaseRecovery?.cancel()
         modifierMonitor?.stop()
-        mouseMonitor?.stop()
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
         if let handlerRef { RemoveEventHandler(handlerRef) }
     }
