@@ -26,6 +26,7 @@ public final class NativeSpeechDetector: NSObject, SNResultsObserving, @unchecke
     private var closing = false
     private var completion: (@Sendable (SpeechVerification) -> Void)?
     private var analyzer: SNAudioStreamAnalyzer?
+    private var observer: WeakObserver?
     private var labels: [String] = []
     private var position: AVAudioFramePosition = 0
     private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000,
@@ -41,13 +42,17 @@ public final class NativeSpeechDetector: NSObject, SNResultsObserving, @unchecke
                 request.windowDuration = CMTime(seconds: 0.5, preferredTimescale: 16_000)
                 request.overlapFactor = 0.5
                 let prepared = SNAudioStreamAnalyzer(format: format)
-                try prepared.add(request, withObserver: WeakObserver(self))
+                // The analyzer does not retain its observer; keep the proxy
+                // alive for exactly the analyzer's lifetime.
+                let proxy = WeakObserver(self)
+                try prepared.add(request, withObserver: proxy)
+                observer = proxy
                 analyzer = prepared
                 lock.lock()
                 verification.started()
                 let stopped = verification.state != .running
                 lock.unlock()
-                if stopped { prepared.removeAllRequests(); analyzer = nil }
+                if stopped { prepared.removeAllRequests(); analyzer = nil; observer = nil }
             } catch { conclude(.failed) }
         }
     }
@@ -141,6 +146,7 @@ public final class NativeSpeechDetector: NSObject, SNResultsObserving, @unchecke
         workQueue.async { [self] in
             analyzer?.removeAllRequests()
             analyzer = nil
+            observer = nil
         }
     }
 }

@@ -49,7 +49,6 @@ public enum ProtectedAppPolicy {
                     || (65...90).contains(scalar.value)
                     || (97...122).contains(scalar.value)
                     || scalar.value == 45
-                    || scalar.value == 95
             }
         }
     }
