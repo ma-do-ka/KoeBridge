@@ -93,11 +93,15 @@ public struct AudioActivityMeter {
     }
 }
 public enum AudioActivityPolicy {
-    /// What produced a take's final transcript. Only a cloud engine's
-    /// non-empty transcript is itself speech corroboration; an on-device
-    /// transcript is exactly what the acoustic veto exists to double-check.
+    /// What produced a take's final transcript. A cloud engine's non-empty
+    /// transcript is itself speech corroboration, and so is a non-empty
+    /// transcript from the on-device rescue that runs only after a cloud
+    /// engine failed (owner decision 2026-12-09: on the rescue path the
+    /// alternative to delivering is losing the dictation entirely). A
+    /// primary on-device transcript is exactly what the acoustic veto
+    /// exists to double-check.
     public enum TranscriptSource: String, Sendable {
-        case cloud, onDevice, none
+        case cloud, onDevice, onDeviceRescue, none
     }
     public static func shouldDiscardQuietTake(_ evidence: AudioActivityEvidence,
                                                pcmBytes: Int, hasTranscript: Bool) -> Bool {
@@ -114,7 +118,7 @@ public enum AudioActivityPolicy {
         case .nearSilence, .unavailable:
             return true
         case .uncertain:
-            return !(transcriptSource == .cloud && hasTranscript)
+            return !((transcriptSource == .cloud || transcriptSource == .onDeviceRescue) && hasTranscript)
         }
     }
     public static func mayShowInterim(_ evidence: AudioActivityEvidence) -> Bool {

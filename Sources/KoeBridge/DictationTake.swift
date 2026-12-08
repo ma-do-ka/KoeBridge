@@ -237,12 +237,15 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     var acousticEvidence = AudioActivityMeter().evidence
     var acousticReviewRequired = false
     /// Provenance of the final transcript for the acoustic-review policy.
-    /// Apple on-device results — primary or rescue — never corroborate
-    /// speech; only a cloud engine's transcript can release the hold.
+    /// In the .uncertain band a non-empty transcript releases the hold
+    /// when it came from a cloud engine or from the on-device rescue used
+    /// after a cloud engine failed (owner decision 2026-12-09: on the
+    /// rescue path the alternative is losing the dictation entirely).
+    /// A primary on-device result still never corroborates speech.
     var transcriptSource: AudioActivityPolicy.TranscriptSource {
         switch successfulEngine {
         case .gemini, .amivoice: return .cloud
-        case .local: return .onDevice
+        case .local: return fellBackToApple ? .onDeviceRescue : .onDevice
         case nil: return .none
         }
     }
