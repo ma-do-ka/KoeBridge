@@ -158,9 +158,7 @@ struct OutputVolumeGuardTests {
             if times.first < .milliseconds(100) && times.second < .milliseconds(100) { return }
         }
         let best = observed.min { max($0.first, $0.second) < max($1.first, $1.second) }
-        Issue.record("\(context): lifecycle lane missed the 100 ms budget in all \(observed.count) "
-                     + "attempts; best observed first=\(best?.first ?? .zero) "
-                     + "second=\(best?.second ?? .zero); all=\(observed)")
+        Issue.record("\(context): lifecycle lane missed the 100 ms budget in all \(observed.count) attempts; best observed first=\(best?.first ?? .zero) second=\(best?.second ?? .zero); all=\(observed)")
     }
 
     @Test func idleAndDisabledNeverProbeOrInstallListeners() {
