@@ -557,14 +557,15 @@ public enum VocabularyReadingGeneration {
 
     private static func isKanaScalar(_ scalar: Unicode.Scalar) -> Bool {
         let value = scalar.value
-        return (value >= 0x3040 && value <= 0x309F)
-            || (value >= 0x30A0 && value <= 0x30FF)
-            || value == 0x3005
+        return (value >= 0x3041 && value <= 0x3096)
+            || (value >= 0x30A1 && value <= 0x30FA)
+            || value == 0x30FC
     }
 
     private static func isKanjiScalar(_ scalar: Unicode.Scalar) -> Bool {
         let value = scalar.value
-        return value == 0x3007
+        return value == 0x3005
+            || value == 0x3007
             || (value >= 0x3400 && value <= 0x4DBF)
             || (value >= 0x4E00 && value <= 0x9FFF)
             || (value >= 0xF900 && value <= 0xFAFF)

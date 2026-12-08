@@ -13,7 +13,15 @@ if [[ ! "$RELEASE_LABEL" =~ ^[0-9]+\.[0-9]+\.[0-9]+[a-z]?$ ]]; then
 fi
 ARCHIVE_NAME="KoeBridge-v${RELEASE_LABEL}-macOS-universal-development.zip"
 test -s "dist/$ARCHIVE_NAME"
-(cd dist && shasum -a 256 --check SHA256SUMS.txt)
+(
+  cd dist
+  expected_count="$(awk -v target="$ARCHIVE_NAME" '$2 == target { count++ } END { print count + 0 }' SHA256SUMS.txt)"
+  if [ "$expected_count" -ne 1 ]; then
+    echo "ERROR: SHA256SUMS.txt does not contain a unique entry for $ARCHIVE_NAME" >&2
+    exit 1
+  fi
+  shasum -a 256 --check SHA256SUMS.txt
+)
 VERIFY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/koebridge-verify.XXXXXX")"
 trap 'rm -rf "$VERIFY_DIR"' EXIT
 ditto -x -k "dist/$ARCHIVE_NAME" "$VERIFY_DIR"
@@ -29,8 +37,10 @@ test -d "$FW/Versions/B/Updater.app"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$FW/Resources/Info.plist")" = '2.10.1'
 codesign --verify --deep --strict "$FW"
 lipo "$FW/Sparkle" -verify_arch arm64 x86_64
-otool -L "$APP_PATH/Contents/MacOS/KoeBridge" | grep -F '@rpath/Sparkle.framework/' >/dev/null
-otool -l "$APP_PATH/Contents/MacOS/KoeBridge" | grep -F '@executable_path/../Frameworks' >/dev/null
+for arch in arm64 x86_64; do
+  otool -arch "$arch" -L "$APP_PATH/Contents/MacOS/KoeBridge" | grep -F '@rpath/Sparkle.framework/' >/dev/null
+  otool -arch "$arch" -l "$APP_PATH/Contents/MacOS/KoeBridge" | grep -F '@executable_path/../Frameworks' >/dev/null
+done
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$APP_PATH/Contents/Info.plist")" = KoeBridge_AppIcon.icns
 ICON_SHA256="$(shasum -a 256 "$APP_PATH/Contents/Resources/KoeBridge_AppIcon.icns" | awk '{print $1}')"
 test "$ICON_SHA256" = 10186e4ecd7927a0d25c2fc26eed8c83db1f21def23f267f4695ca45f04f10f5

@@ -29,7 +29,8 @@ enum KeychainStore {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: provider.service,
-            kSecAttrAccount as String: provider.account
+            kSecAttrAccount as String: provider.account,
+            kSecAttrSynchronizable as String: kCFBooleanFalse!
         ]
     }
 
@@ -57,21 +58,24 @@ enum KeychainStore {
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
+              var data = item as? Data else { return nil }
+        defer { data.resetBytes(in: 0..<data.count) }
         return String(data: data, encoding: .utf8)
     }
 
     static func save(_ key: String, provider: CredentialProvider = .gemini) throws {
         let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { throw KeyError.empty }
+        var secretData = Data(value.utf8)
+        defer { secretData.resetBytes(in: 0..<secretData.count) }
         let query = baseQuery(for: provider)
-        let status = SecItemAdd(query.merging([
-            kSecValueData as String: Data(value.utf8),
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        ]) { _, new in new } as CFDictionary, nil)
+        let attributes: [String: Any] = [
+            kSecValueData as String: secretData,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
+        let status = SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil)
         if status == errSecDuplicateItem {
-            let update = SecItemUpdate(query as CFDictionary,
-                                       [kSecValueData as String: Data(value.utf8)] as CFDictionary)
+            let update = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
             guard update == errSecSuccess else { throw KeyError.security(update) }
         } else if status != errSecSuccess {
             throw KeyError.security(status)

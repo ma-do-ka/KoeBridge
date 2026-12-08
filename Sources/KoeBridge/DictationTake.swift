@@ -97,6 +97,7 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     var targetCaptureReason = "not_attempted"
     var mic: MicrophoneCapture?
     var continuation: AsyncStream<Data>.Continuation?
+    var startupTask: Task<Void, Never>?
     var worker: Task<Void, Never>?
     var permissionTask: Task<Void, Never>?
     var recordingStart: ContinuousClock.Instant?
@@ -328,6 +329,8 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
 
     func releaseResources() {
         resetPreviewPublication()
+        startupTask?.cancel()
+        startupTask = nil
         postProcessTask?.cancel()
         permissionTask?.cancel()
         recordingTimeout?.cancel()

@@ -1334,7 +1334,8 @@ import KoeBridgeEngines
         take.targetCaptureReason = targetResult.reason
         if recheckContextEnabled && selection == nil {
             take.capturedContext = ContextCapture.capture(target: take.target, app: contextAppEnabled,
-                selection: contextSelectionEnabled, surrounding: contextSurroundingEnabled)
+                selection: contextSelectionEnabled, surrounding: contextSurroundingEnabled,
+                protectedBundleIdentifiers: protectedBundleIdentifiers)
         }
         take.inputDiagnostics?.record(.target, stage: .capture, [
             .element: .token(take.target != nil ? .ok : .unavailable),
@@ -1351,6 +1352,7 @@ import KoeBridgeEngines
             guard let self, let take else { return }
             await self.startPrepared(take)
         }
+        take.startupTask = startupTask
         preparation.preparationLaunched?(startupTask)
     }
 
@@ -1703,7 +1705,7 @@ import KoeBridgeEngines
                 DiagnosticLog.record("postprocess failed; delivering original")
                 self.resolve(take, text: original, reason: nil, postProcessed: true)
             } else if let review = take.reviewSession {
-                self.resolve(take, text: review.expire(), reason: nil)
+                self.resolve(take, text: review.expire(), reason: nil, postProcessed: true)
             } else {
                 self.resolve(take, text: nil, reason: "認識処理が15秒以内に完了しませんでした")
             }
@@ -1946,6 +1948,7 @@ import KoeBridgeEngines
                 // review session must win the watchdog exactly like the
                 // whole-take (OFF) path.
                 take.postProcessOriginal = nil
+                guard !take.finished, !Task.isCancelled else { return }
                 if !sealed.degraded {
                     DiagnosticLog.record("clause streaming; id=\(take.id.uuidString.prefix(8)) sentences=\(sealed.unitCount) boundaries=\(Self.boundarySummary(sealed.boundarySources)) applied=\(sealed.appliedSentences) fallback=\(sealed.fallbackSentences)")
                     let review = DictationReviewSession(

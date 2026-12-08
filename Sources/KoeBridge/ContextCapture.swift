@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Carbon
 import KoeBridgeCore
 
 struct CapturedContext {
@@ -21,7 +22,15 @@ struct CapturedContext {
 
 @MainActor enum ContextCapture {
     static func capture(target: InsertionTarget?, app: Bool, selection: Bool,
-                        surrounding: Bool, reads: InsertionTarget.FocusReads = .init()) -> CapturedContext? {
+                        surrounding: Bool,
+                        protectedBundleIdentifiers: Set<String>? = [],
+                        reads: InsertionTarget.FocusReads = .init()) -> CapturedContext? {
+        guard !IsSecureEventInputEnabled(), let protectedBundleIdentifiers else { return nil }
+        if let target, target.receiptFieldNature == .protected { return nil }
+        if let bundleID = target?.bundleIdentifier ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+           ProtectedAppPolicy.isProtected(bundleIdentifier: bundleID, userProtected: protectedBundleIdentifiers) {
+            return nil
+        }
         let access = InsertionTarget.ExternalTextAccess()
         let selected = selection ? target?.selectedContextText(externalText: access, reads: reads) : nil
         guard !access.refused else { return nil }

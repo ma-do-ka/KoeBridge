@@ -33,27 +33,37 @@ if gh repo view "$REPO" --json name >/dev/null 2>&1; then
 fi
 
 # Public files only — no 'git add .' and no inherited local Git history.
+published=0
+cleanup_git() {
+  if [ "$published" -eq 0 ] && [ -d .git ]; then
+    rm -rf .git
+  fi
+}
+trap cleanup_git EXIT
+
 git init -b main
-while IFS= read -r file; do
+while IFS= read -r file || [ -n "$file" ]; do
+  file="${file%$'\r'}"
   [[ -z "$file" || "$file" == \#* ]] && continue
   git add -- "$file"
 done < scripts/public_files.txt
 
-staged="$(git diff --cached --name-only | LC_ALL=C sort)"
-approved="$(grep -v '^#' scripts/public_files.txt | grep -v '^[[:space:]]*$' | LC_ALL=C sort)"
+staged="$(git -c core.quotePath=false diff --cached --name-only | LC_ALL=C sort)"
+approved="$(grep -v '^[[:space:]]*#' scripts/public_files.txt | grep -v '^[[:space:]]*$' | LC_ALL=C sort)"
 if [ "$staged" != "$approved" ]; then
   echo 'Staged files do not match allowlist. No GitHub publishing was attempted.' >&2
-  git diff --cached --name-only >&2
+  git -c core.quotePath=false diff --cached --name-only >&2
   exit 1
 fi
-python3 scripts/audit_public_release.py
+python3 scripts/audit_public_release.py --check-tracked
 # GitHub noreply commits: no personal email address is required.
-git -c user.name="$login" -c user.email="${user_id}+${login}@users.noreply.github.com" \
+git -c commit.gpgsign=false -c user.name="$login" -c user.email="${user_id}+${login}@users.noreply.github.com" \
   commit -m 'Initial public release: KoeBridge v1.0.0'
 
 echo "Publishing a NEW PUBLIC repository: $REPO"
 gh repo create "$REPO" --public --source . --remote origin --push \
   --description "Lightweight Swift-native macOS dictation with Gemini Live / Apple on-device STT (MIT)"
+published=1
 echo '[verify] checking remote visibility and main commit'
 remote_visibility="$(gh repo view "$REPO" --json visibility --jq .visibility)"
 if [ "$remote_visibility" != "PUBLIC" ]; then

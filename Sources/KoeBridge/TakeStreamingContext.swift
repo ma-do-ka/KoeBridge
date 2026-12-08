@@ -51,14 +51,17 @@ import KoeBridgeCore
         }
     }
 
+    private var cancelled = false
+
     private func register(_ unit: SentenceUnit) {
         units.append(unit)
         guard postProcessEligible else { return }
         let index = unit.index
         let processor = postProcess
         tasks.append(Task { [weak self] in
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, !self.cancelled else { return }
             let result = await processor(unit.text)
+            guard !Task.isCancelled, !self.cancelled else { return }
             self.processed[index] = result.text
             if result.applied { self.appliedSentences += 1 } else { self.fallbackSentences += 1 }
         })
@@ -69,7 +72,7 @@ import KoeBridgeCore
     /// work remains bounded by the take's existing 15 s end watchdog; the
     /// caller supplies the watchdog's raw-text fallback via `markFallback`.
     func seal(finalText: String, markFallback: (String) -> Void) async -> Outcome {
-        guard !sealed else { return degradedOutcome(finalText) }
+        guard !sealed, !cancelled else { return degradedOutcome(finalText) }
         sealed = true
         for unit in segmenter.ingest(finalText) {
             register(unit)
@@ -89,6 +92,9 @@ import KoeBridgeCore
         if postProcessEligible { markFallback(rawText) }
         for task in tasks { await task.value }
         tasks.removeAll()
+        guard !cancelled, !Task.isCancelled else {
+            return degradedOutcome(finalText)
+        }
         let processedText = units.map { $0.separator + (processed[$0.index] ?? $0.text) }.joined()
         var sources: [SentenceBoundarySource: Int] = [:]
         for unit in units { sources[unit.source, default: 0] += 1 }
@@ -108,6 +114,7 @@ import KoeBridgeCore
     /// Fully discarded at take end; nothing carries into the next take.
     func cancel() {
         sealed = true
+        cancelled = true
         for task in tasks { task.cancel() }
         tasks.removeAll()
         units.removeAll()

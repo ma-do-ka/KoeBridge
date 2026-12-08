@@ -12,6 +12,13 @@ public final class NativeSpeechDetector: NSObject, SNResultsObserving, @unchecke
         let buffer: AVAudioPCMBuffer
         init(_ buffer: AVAudioPCMBuffer) { self.buffer = buffer }
     }
+    private final class WeakObserver: NSObject, SNResultsObserving {
+        weak var owner: NativeSpeechDetector?
+        init(_ owner: NativeSpeechDetector) { self.owner = owner }
+        func request(_ request: SNRequest, didProduce result: SNResult) { owner?.request(request, didProduce: result) }
+        func request(_ request: SNRequest, didFailWithError error: Error) { owner?.request(request, didFailWithError: error) }
+        func requestDidComplete(_ request: SNRequest) { owner?.requestDidComplete(request) }
+    }
     private let workQueue = DispatchQueue(label: "dev.koebridge.speech-classifier", qos: .userInitiated)
     private let slots = DispatchSemaphore(value: 192)
     private let lock = NSLock()
@@ -19,6 +26,7 @@ public final class NativeSpeechDetector: NSObject, SNResultsObserving, @unchecke
     private var closing = false
     private var completion: (@Sendable (SpeechVerification) -> Void)?
     private var analyzer: SNAudioStreamAnalyzer?
+    private var observer: WeakObserver?
     private var labels: [String] = []
     private var position: AVAudioFramePosition = 0
     private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000,
@@ -34,13 +42,17 @@ public final class NativeSpeechDetector: NSObject, SNResultsObserving, @unchecke
                 request.windowDuration = CMTime(seconds: 0.5, preferredTimescale: 16_000)
                 request.overlapFactor = 0.5
                 let prepared = SNAudioStreamAnalyzer(format: format)
-                try prepared.add(request, withObserver: self)
+                // The analyzer does not retain its observer; keep the proxy
+                // alive for exactly the analyzer's lifetime.
+                let proxy = WeakObserver(self)
+                try prepared.add(request, withObserver: proxy)
+                observer = proxy
                 analyzer = prepared
                 lock.lock()
                 verification.started()
                 let stopped = verification.state != .running
                 lock.unlock()
-                if stopped { prepared.removeAllRequests(); analyzer = nil }
+                if stopped { prepared.removeAllRequests(); analyzer = nil; observer = nil }
             } catch { conclude(.failed) }
         }
     }
@@ -134,6 +146,7 @@ public final class NativeSpeechDetector: NSObject, SNResultsObserving, @unchecke
         workQueue.async { [self] in
             analyzer?.removeAllRequests()
             analyzer = nil
+            observer = nil
         }
     }
 }

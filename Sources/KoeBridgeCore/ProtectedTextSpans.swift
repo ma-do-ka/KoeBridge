@@ -111,32 +111,34 @@ struct ProtectedTextSpans {
         return ranges
     }
 
+    private static let basePattern = try! NSRegularExpression(
+        pattern: #"[\p{N}〇一二三四五六七八九十百千万億兆]++|[!-~]++"#
+    )
+    private static let pathAndURLPatterns: [NSRegularExpression] = [
+        // URLs may contain Japanese punctuation. A path with an extension
+        // ends at that extension, even when a Japanese particle follows it;
+        // otherwise an unspaced paragraph would all become protected text.
+        #"(?:[A-Za-z][A-Za-z0-9+.-]*+://|www\.)[^\s<>"'「」『』“”‘’`]++"#,
+        #"(?>[^\s。、<>"'「」『』“”‘’`/\\]*+[/\\])++[^\s<>"'「」『』“”‘’`/\\.]*+(?>\.[A-Za-z0-9]{1,12})++(?![A-Za-z0-9_.])"#,
+        #"[^\s。、<>"'「」『』“”‘’`/\\]*+[/\\][^\s。、<>"'「」『』“”‘’`]*+"#,
+        #"[^\s、<>"'「」『』“”‘’`/\\.]++(?>\.[A-Za-z0-9]{1,12})++(?![A-Za-z0-9_.])"#
+    ].map { try! NSRegularExpression(pattern: $0) }
+
     init(_ text: String, additionalPatterns: [NSRegularExpression] = []) {
         // Quote bodies include punctuation/whitespace verbatim. ASCII runs
         // protect URLs, paths, flags, decimals, signs, IDs and English tokens;
         // token boundaries also prevent "foo bar" -> "foobar" acceptance.
-        var patterns = [
-            #"[\p{N}〇一二三四五六七八九十百千万億兆]+|[!-~]+"#
-        ]
+        var regexes = [Self.basePattern]
         // Every path/URL pattern requires a slash, backslash or period. Skip
         // their unanchored searches through long uninterrupted Japanese phrases.
         if text.utf8.contains(where: { $0 == 0x2f || $0 == 0x5c || $0 == 0x2e }) {
-            patterns += [
-                // URLs may contain Japanese punctuation. A path with an extension
-                // ends at that extension, even when a Japanese particle follows it;
-                // otherwise an unspaced paragraph would all become protected text.
-                #"(?:[A-Za-z][A-Za-z0-9+.-]*://|www\.)[^\s<>"'「」『』“”‘’`]+"#,
-                #"(?:[^\s。、<>"'「」『』“”‘’`/\\]*[/\\])+[^\s<>"'「」『』“”‘’`/\\]*?\.[A-Za-z0-9]{1,12}(?:\.[A-Za-z0-9]{1,12})*(?![A-Za-z0-9_.])"#,
-                #"[^\s。、<>"'「」『』“”‘’`/\\]*[/\\][^\s。、<>"'「」『』“”‘’`]*"#,
-                #"[^\s、<>"'「」『』“”‘’`/\\]+?\.[A-Za-z0-9]{1,12}(?:\.[A-Za-z0-9]{1,12})*(?![A-Za-z0-9_.])"#
-            ]
+            regexes += Self.pathAndURLPatterns
         }
         let fullRange = NSRange(text.startIndex..., in: text)
         // Match each family independently: a broad path token before a URL
         // must not hide the URL's longer, more specific protected span.
-        var ranges = patterns.flatMap { pattern -> [NSRange] in
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-            return regex.matches(in: text, range: fullRange).map(\.range)
+        var ranges = regexes.flatMap { regex -> [NSRange] in
+            regex.matches(in: text, range: fullRange).map(\.range)
         }
         let fences = CodeFences.ranges(in: text)
         ranges += fences

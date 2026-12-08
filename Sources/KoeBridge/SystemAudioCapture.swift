@@ -64,8 +64,10 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         } catch {
             // stop() may have returned while native startup was still pending.
             // The startup owner always closes its own late stream as well.
+            try? stream.removeStreamOutput(self, type: .audio)
             try? await stream.stopCapture()
             clear(stream)
+            detector.cancel()
             throw error
         }
     }
@@ -93,11 +95,13 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                   let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(description),
                   let format = AVAudioFormat(streamDescription: asbd) else { throw CaptureError.invalidAudio }
             let frames = CMSampleBufferGetNumSamples(sampleBuffer)
-            guard frames > 0, let input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)) else {
+            guard let frames32 = Int32(exactly: frames), frames32 > 0,
+                  format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0,
+                  let input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames32)) else {
                 throw CaptureError.invalidAudio
             }
-            input.frameLength = AVAudioFrameCount(frames)
-            guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sampleBuffer, at: 0, frameCount: Int32(frames),
+            input.frameLength = AVAudioFrameCount(frames32)
+            guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sampleBuffer, at: 0, frameCount: frames32,
                 into: input.mutableAudioBufferList) == noErr else { throw CaptureError.invalidAudio }
             try convert(input)
         } catch { fail() }
@@ -110,9 +114,14 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         if inputFormat != format {
             inputFormat = format; converter = AVAudioConverter(from: format, to: outputFormat)
         }
-        guard let converter,
+        guard format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0 else {
+            throw CaptureError.invalidAudio
+        }
+        let estimated = ceil(Double(frames) * 16_000 / format.sampleRate) + 32
+        guard estimated.isFinite, estimated <= Double(AVAudioFrameCount.max),
+              let converter,
               let output = AVAudioPCMBuffer(pcmFormat: outputFormat,
-                frameCapacity: AVAudioFrameCount(ceil(Double(frames) * 16_000 / format.sampleRate)) + 32) else {
+                frameCapacity: AVAudioFrameCount(estimated)) else {
             throw CaptureError.invalidAudio
         }
         var supplied = false

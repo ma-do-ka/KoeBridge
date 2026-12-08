@@ -80,10 +80,11 @@ public struct SourceUpdateTarget: Equatable, Sendable {
         LOCK=""
         finish_update() {
           status=$?
+          set +e
           if [ "$status" -ne 0 ]; then
-            if [ -n "$BACKUP" ] && [ -d "$BACKUP/KoeBridge.app" ] &&
+            if [ -n "$BACKUP" ] && [ -d "$BACKUP/KoeBridge.app" ] && [ ! -L "$BACKUP/KoeBridge.app" ] &&
                codesign --verify --deep --strict "$BACKUP/KoeBridge.app"; then
-              if [ -e "$APP" ]; then mv "$APP" "$BACKUP/failed.app"; fi
+              if [ -e "$APP" ] || [ -L "$APP" ]; then mv "$APP" "$BACKUP/failed.app"; fi
               mv "$BACKUP/KoeBridge.app" "$APP"
             fi
             if pgrep -x KoeBridge >/dev/null 2>&1; then :
@@ -94,7 +95,7 @@ public struct SourceUpdateTarget: Equatable, Sendable {
             fi
           fi
           if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
-          if [ -n "$LOCK" ]; then rmdir "$LOCK"; fi
+          if [ -n "$LOCK" ]; then rmdir "$LOCK" 2>/dev/null || true; fi
           exit "$status"
         }
         trap finish_update EXIT

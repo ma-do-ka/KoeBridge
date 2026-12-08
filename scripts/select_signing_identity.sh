@@ -24,18 +24,22 @@ select_koebridge_identity() {
   fi
 
   if [ -f "$pinned_file" ]; then
-    SIGN_IDENTITY="$(tr -d '\r\n' < "$pinned_file")"
+    SIGN_IDENTITY="$(tr -d '\r\n' < "$pinned_file" | tr '[:lower:]' '[:upper:]')"
     if ! [[ "$SIGN_IDENTITY" =~ ^[[:xdigit:]]{40}$ ]]; then
       echo "ERROR: Invalid pinned signing identity in $pinned_file" >&2
       return 1
     fi
-    if ! printf '%s\n' "$identities" | grep -Fiq "$SIGN_IDENTITY"; then
+    if ! printf '%s\n' "$identities" | grep -Eiq "^[[:space:]]*[0-9]+\) ${SIGN_IDENTITY} "; then
       echo "ERROR: Pinned signing certificate $SIGN_IDENTITY is unavailable. Refusing to sign with a different identity." >&2
       return 1
     fi
-    if [ -n "${KOEBRIDGE_SIGNING_IDENTITY:-}" ] && [ "${KOEBRIDGE_SIGNING_IDENTITY}" != "$SIGN_IDENTITY" ]; then
-      echo 'ERROR: Requested signing identity differs from the pinned identity. Keeping TCC identity stable.' >&2
-      return 1
+    if [ -n "${KOEBRIDGE_SIGNING_IDENTITY:-}" ]; then
+      local requested_upper
+      requested_upper="$(printf '%s' "${KOEBRIDGE_SIGNING_IDENTITY}" | tr '[:lower:]' '[:upper:]')"
+      if [ "$requested_upper" != "$SIGN_IDENTITY" ]; then
+        echo 'ERROR: Requested signing identity differs from the pinned identity. Keeping TCC identity stable.' >&2
+        return 1
+      fi
     fi
     return 0
   fi
@@ -43,9 +47,9 @@ select_koebridge_identity() {
   # Only accept an explicit SHA-1 fingerprint or auto-select one unambiguous
   # valid code-signing certificate. Do not silently use the first of several.
   if [ -n "${KOEBRIDGE_SIGNING_IDENTITY:-}" ]; then
-    SIGN_IDENTITY="${KOEBRIDGE_SIGNING_IDENTITY}"
+    SIGN_IDENTITY="$(printf '%s' "${KOEBRIDGE_SIGNING_IDENTITY}" | tr '[:lower:]' '[:upper:]')"
     if ! [[ "$SIGN_IDENTITY" =~ ^[[:xdigit:]]{40}$ ]] ||
-       ! printf '%s\n' "$identities" | grep -Fiq "$SIGN_IDENTITY"; then
+       ! printf '%s\n' "$identities" | grep -Eiq "^[[:space:]]*[0-9]+\) ${SIGN_IDENTITY} "; then
       echo 'ERROR: KOEBRIDGE_SIGNING_IDENTITY must be the SHA-1 of a valid code-signing identity.' >&2
       return 1
     fi
@@ -88,8 +92,12 @@ select_koebridge_identity() {
 persist_koebridge_identity_after_success() {
   if [ -n "${SIGN_IDENTITY_PERSIST:-}" ]; then
     local base="${HOME}/Library/Application Support/KoeBridge"
+    local tmp
     mkdir -p "$base"
     chmod 700 "$base" || true
-    (umask 077; printf '%s\n' "$SIGN_IDENTITY_PERSIST" > "$base/signing-identity.sha1")
+    tmp="$(mktemp "$base/.signing-identity.XXXXXX")"
+    chmod 600 "$tmp"
+    printf '%s\n' "$(printf '%s' "$SIGN_IDENTITY_PERSIST" | tr '[:lower:]' '[:upper:]')" > "$tmp"
+    mv -f "$tmp" "$base/signing-identity.sha1"
   fi
 }

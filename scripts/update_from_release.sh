@@ -14,9 +14,10 @@ if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+[a-z]?$ ]]; then
   exit 1
 fi
 
+export GIT_TERMINAL_PROMPT=0
 ROOT="$HOME/KoeBridge"
-if [[ ! -d "$ROOT/.git" ]]; then
-  echo "ERROR: $ROOT is not a Git checkout. Follow the README installation guide." >&2
+if [[ -L "$ROOT" || ! -d "$ROOT/.git" ]]; then
+  echo "ERROR: $ROOT must be a real Git checkout directory. Follow the README installation guide." >&2
   exit 1
 fi
 if pgrep -x KoeBridge >/dev/null 2>&1; then
@@ -41,8 +42,8 @@ if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then
 fi
 
 echo "[KoeBridge] Fetching the selected stable tag $TAG"
-git fetch --no-tags origin "refs/tags/$TAG:refs/tags/$TAG"
-TARGET="$(git rev-parse "$TAG^{commit}")"
+git -c core.hooksPath=/dev/null fetch --no-tags origin "refs/tags/$TAG:refs/tags/$TAG"
+TARGET="$(git rev-parse "refs/tags/$TAG^{commit}")"
 git merge-base --is-ancestor HEAD "$TARGET" || { echo "ERROR: target is behind or divergent." >&2; exit 1; }
 META="$(mktemp)"
 trap 'rm -f "$META"' EXIT
@@ -56,9 +57,16 @@ check_info() {
     test "$(read_info CFBundleVersion "$1")" = "$EXPECTED_BUILD"
 }
 check_info "$META"
-git merge --ff-only "$TARGET"
+git -c core.hooksPath=/dev/null merge --ff-only --no-edit "$TARGET"
 test "$(git rev-parse HEAD)" = "$TARGET"
 check_info scripts/Info.plist
+unset KOEBRIDGE_BUILD_OUTPUT
 bash scripts/verify_and_build.sh
+test ! -L dist/KoeBridge.app
+codesign --verify --deep --strict dist/KoeBridge.app
 check_info dist/KoeBridge.app/Contents/Info.plist
+if pgrep -x KoeBridge >/dev/null 2>&1; then
+  echo "ERROR: KoeBridge started during update; aborting launch." >&2
+  exit 1
+fi
 open dist/KoeBridge.app

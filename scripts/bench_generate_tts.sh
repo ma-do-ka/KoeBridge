@@ -45,8 +45,10 @@ trap cleanup EXIT
 ROWS="$TMP/track2.tsv"
 python3 - "$MANIFEST" > "$ROWS" <<'PY'
 import json
+import re
 import sys
 
+CLIP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 path = sys.argv[1]
 with open(path, "r", encoding="utf-8") as handle:
     manifest = json.load(handle)
@@ -57,7 +59,9 @@ for clip in clips:
     cid = clip.get("id", "")
     voice = clip.get("voice", "")
     reference = clip.get("reference", "")
-    if voice not in {"Kyoko", "Otoya"} or not reference:
+    if not isinstance(cid, str) or not CLIP_ID_RE.fullmatch(cid):
+        raise SystemExit(f"invalid Track 2 clip id: {cid!r}")
+    if voice not in {"Kyoko", "Otoya"} or not isinstance(reference, str) or not reference:
         raise SystemExit(f"invalid Track 2 clip metadata: {cid}")
     if "\t" in reference or "\n" in reference or "\r" in reference:
         raise SystemExit(f"reference must be single-line TSV-safe text: {cid}")
@@ -80,6 +84,10 @@ check_destination() {
   fi
   local target_real
   target_real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$target")"
+  if [[ "$target_real" != "$OUT_ABS"/* ]]; then
+    echo "ERROR: destination path escapes output directory: $target" >&2
+    exit 2
+  fi
   if [ "$target_real" = "$ROOT_ABS" ] || [[ "$target_real" == "$ROOT_ABS"/* ]]; then
     echo "ERROR: destination path resolves inside the repository: $target" >&2
     exit 2
@@ -95,7 +103,7 @@ while IFS=$'\t' read -r clip_id voice reference; do
   final="$OUT_ABS/$clip_id.wav"
 
   check_destination "$final"
-  say -v "$voice" -o "$aiff" "$reference"
+  say -v "$voice" -o "$aiff" -- "$reference"
   afconvert -f WAVE -d LEI16@16000 -c 1 "$aiff" "$converted"
   python3 - "$converted" "$canonical_tmp" <<'PY'
 import sys
