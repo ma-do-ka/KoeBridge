@@ -13,6 +13,28 @@ public struct ProtectedApp: Codable, Equatable, Identifiable, Sendable {
 }
 
 public enum ProtectedAppPolicy {
+    /// Built-in password managers and credential vaults protected even if not manually registered.
+    public static let builtInProtectedBundleIdentifiers: Set<String> = [
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.apple.Passwords",
+        "com.apple.keychainaccess",
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
+        "in.sinew.Enpass-Desktop",
+        "com.dashlane.Dashlane",
+        "ch.protonmail.pass",
+        "com.nordpass.macos.NordPass",
+        "com.lastpass.LastPass"
+    ]
+
+    public static func isProtected(bundleIdentifier: String, userProtected: Set<String>) -> Bool {
+        let normalized = normalizedBundleIdentifier(bundleIdentifier)
+        guard !normalized.isEmpty else { return true }
+        return builtInProtectedBundleIdentifiers.contains { isSameBundle($0, normalized) }
+            || userProtected.contains { isSameBundle($0, normalized) }
+    }
+
     public static func normalizedBundleIdentifier(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -27,6 +49,7 @@ public enum ProtectedAppPolicy {
                     || (65...90).contains(scalar.value)
                     || (97...122).contains(scalar.value)
                     || scalar.value == 45
+                    || scalar.value == 95
             }
         }
     }

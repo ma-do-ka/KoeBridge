@@ -21,9 +21,22 @@ import KoeBridgeEngines
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: NSNumber(value: 0o700)])
         } catch { return false }
+        try? FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o700)], ofItemAtPath: folder.path)
         let lockFile = folder.appendingPathComponent("instance.lock")
-        let fd = lockFile.path.withCString { Darwin.open($0, O_RDWR | O_CREAT, mode_t(0o600)) }
+        let fd: Int32 = lockFile.path.withCString { path in
+            while true {
+                let opened = Darwin.open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+                if opened < 0 && errno == EINTR { continue }
+                return opened
+            }
+        }
         guard fd >= 0 else { return false }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            Darwin.close(fd)
+            return false
+        }
+        if (st.st_mode & 0o777) != 0o600 { _ = fchmod(fd, mode_t(0o600)) }
         guard KBFileLockTryExclusive(fd) == 0 else {
             Darwin.close(fd)
             return false
@@ -779,6 +792,7 @@ enum ApplicationRelauncher {
     deinit {
         carbonReleaseRecovery?.cancel()
         modifierMonitor?.stop()
+        mouseMonitor?.stop()
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
         if let handlerRef { RemoveEventHandler(handlerRef) }
     }

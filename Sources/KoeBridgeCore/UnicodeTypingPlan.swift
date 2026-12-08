@@ -28,18 +28,35 @@ public enum UnicodeTypingPlan {
         var result: [String] = []
         var current = ""
         var unitsInCurrent = 0
-        for character in sanitized {
-            let part = String(character)
-            let count = part.utf16.count
-            if !current.isEmpty && unitsInCurrent + count > maximumUTF16Units {
+        func flush() {
+            if !current.isEmpty {
                 result.append(current)
                 current = ""
                 unitsInCurrent = 0
             }
-            current.append(character)
-            unitsInCurrent += count
         }
-        if !current.isEmpty { result.append(current) }
+        for character in sanitized {
+            let count = character.utf16.count
+            if count <= maximumUTF16Units {
+                if !current.isEmpty && unitsInCurrent + count > maximumUTF16Units {
+                    flush()
+                }
+                current.append(character)
+                unitsInCurrent += count
+            } else {
+                flush()
+                for scalar in character.unicodeScalars {
+                    let scalarUnits = scalar.utf16.count
+                    if !current.isEmpty && unitsInCurrent + scalarUnits > maximumUTF16Units {
+                        flush()
+                    }
+                    current.unicodeScalars.append(scalar)
+                    unitsInCurrent += scalarUnits
+                }
+                flush()
+            }
+        }
+        flush()
         return result
     }
 }

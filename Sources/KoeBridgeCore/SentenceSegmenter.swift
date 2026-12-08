@@ -303,7 +303,7 @@ public struct SentenceSegmenter: Sendable {
         let dot = cursor - 1
         guard dot > 0 else { return false }
         if pending[dot - 1].isNumber { return false }
-        var stemStart = dot - 1
+        var stemStart = dot
         while stemStart > 0, pending[stemStart - 1].isASCII, pending[stemStart - 1].isLetter {
             stemStart -= 1
         }

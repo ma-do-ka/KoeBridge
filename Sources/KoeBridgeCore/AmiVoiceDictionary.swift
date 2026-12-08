@@ -425,6 +425,10 @@ private final class AmiVoiceDictionarySessionBox: @unchecked Sendable {
     init(session: URLSession) {
         self.session = session
     }
+
+    deinit {
+        session.invalidateAndCancel()
+    }
 }
 
 public struct AmiVoiceDictionaryAPIClient: AmiVoiceDictionaryTransport {
@@ -449,6 +453,7 @@ public struct AmiVoiceDictionaryAPIClient: AmiVoiceDictionaryTransport {
         configuration.httpShouldSetCookies = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 60
         return URLSession(configuration: configuration, delegate: AmiVoiceDictionaryNoRedirectDelegate(), delegateQueue: nil)
     }
 

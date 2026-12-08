@@ -110,11 +110,15 @@ import KoeBridgeCore
         let version = appcastItem.displayVersionString
         let notes = "更新内容の詳細は公式リリースページで確認できます。"
         if appcastItem.isInformationOnlyUpdate {
+            let safeURL: URL? = appcastItem.infoURL.flatMap { url in
+                url.scheme == "https" && url.host == "github.com" && url.path.hasPrefix("/ma-do-ka/KoeBridge/") ? url : nil
+            }
+            let buttons = safeURL != nil ? ["案内を開く", "あとで"] : ["閉じる"]
             guard let result = alert("新しいバージョンがあります",
                 body: "バージョン \(version) の案内が利用できます。この更新はアプリ内でインストールできません。",
-                buttons: ["案内を開く", "あとで"]) else { return }
-            if result == .alertFirstButtonReturn, let url = appcastItem.infoURL {
-                NSWorkspace.shared.open(url)
+                buttons: buttons) else { return }
+            if result == .alertFirstButtonReturn, let safeURL {
+                NSWorkspace.shared.open(safeURL)
             }
             setStatus("更新の案内を確認しました")
             reply(.dismiss) // Information-only items must never receive .install.

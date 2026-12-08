@@ -336,7 +336,9 @@ final class OutputVolumeGuard: @unchecked Sendable {
                       let value = try? hardware.scalar(device, address), (0...1).contains(value) else { continue }
                 let key = Control(uid: uid, property: property)
                 pending[key]?.observe(value)
-                if inWindow, let w, value < w.ceiling { window?.lower = min(w.lower ?? value, value) }
+                if inWindow, let currentWindow = window, value < currentWindow.ceiling {
+                    window?.lower = min(currentWindow.lower ?? value, value)
+                }
             }
         }
     }
@@ -460,6 +462,19 @@ final class OutputVolumeGuard: @unchecked Sendable {
             cleanup = item
             queue.asyncAfter(deadline: .now() + cleanupDelay, execute: item)
             cleanupDelay = min(8, cleanupDelay * 2)
+        }
+    }
+
+    deinit {
+        trailing?.cancel()
+        cleanup?.cancel()
+        for (key, block) in listeners {
+            var address = key.address
+            _ = hardware.remove(key.device, &address, notifications, block)
+        }
+        for (key, block) in retired {
+            var address = key.address
+            _ = hardware.remove(key.device, &address, notifications, block)
         }
     }
 }

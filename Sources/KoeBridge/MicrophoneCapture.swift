@@ -764,9 +764,22 @@ final class MicrophoneCapture: @unchecked Sendable {
             copy.frameLength = buffer.frameLength
             let src = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
             let dst = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
-            for i in 0..<min(src.count, dst.count) {
-                guard let from = src[i].mData, let to = dst[i].mData else { continue }
-                memcpy(to, from, Int(src[i].mDataByteSize))
+            let bytesPerFrame = UInt64(buffer.format.streamDescription.pointee.mBytesPerFrame)
+            let expectedBytes = UInt64(buffer.frameLength) * bytesPerFrame
+            guard src.count == dst.count,
+                  src.indices.allSatisfy({ i in
+                      let byteCount = UInt64(src[i].mDataByteSize)
+                      return src[i].mData != nil && dst[i].mData != nil
+                          && byteCount <= expectedBytes
+                          && byteCount <= UInt64(dst[i].mDataByteSize)
+                  }) else {
+                if ownsSpare { self.tapSpare.recycle(copy) }
+                self.noteBufferLoss()
+                self.workSlots.signal()
+                return
+            }
+            for i in 0..<src.count {
+                memcpy(dst[i].mData!, src[i].mData!, Int(src[i].mDataByteSize))
                 dst[i].mDataByteSize = src[i].mDataByteSize
             }
             self.processingQueue.async { [weak self, slots = self.workSlots, spare = self.tapSpare] in
@@ -1009,7 +1022,7 @@ final class MicrophoneCapture: @unchecked Sendable {
         startupDiagnostics?.note(.stopRequested)
         startupGate.stop(at: hardware.now())
         Self.lifecycleQueue.async { [self] in
-            stopBlocking(flushPendingAudio: startupGate.didCommit, end: end, completion: completion)
+            stopBlocking(flushPendingAudio: end != .cancelled && startupGate.didCommit, end: end, completion: completion)
         }
     }
     private func stopBlocking(flushPendingAudio: Bool, end: CaptureEnd = .cancelled, completion: ((Int) -> Void)? = nil) {

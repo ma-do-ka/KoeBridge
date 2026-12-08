@@ -18,6 +18,7 @@ import KoeBridgeCore
 
     func start() -> Bool {
         guard button != .none else { return true }
+        stop()
         let mask = (CGEventMask(1) << CGEventType.otherMouseDown.rawValue)
             | (CGEventMask(1) << CGEventType.otherMouseUp.rawValue)
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap,
@@ -32,7 +33,7 @@ import KoeBridgeCore
                             monitor.onEdge(false, ProcessInfo.processInfo.systemUptime)
                             monitor.isHeld = false
                         }
-                        if let tap = monitor.tap { CGEvent.tapEnable(tap: tap, enable: true) }
+                        if monitor.active, let tap = monitor.tap { CGEvent.tapEnable(tap: tap, enable: true) }
                     } else if monitor.active,
                               event.getIntegerValueField(.mouseEventButtonNumber) == monitor.button.buttonNumber,
                               type == .otherMouseDown || type == .otherMouseUp {

@@ -37,27 +37,37 @@ def main() -> int:
     if not MANIFEST.is_file():
         print('FAIL: no manifest', file=sys.stderr)
         return 1
-    entries = [line.strip() for line in MANIFEST.read_text(encoding='utf-8').splitlines() if line.strip() and not line.startswith('#')]
+    entries = [line.strip() for line in MANIFEST.read_text(encoding='utf-8').splitlines() if line.strip() and not line.lstrip().startswith('#')]
     if len(set(entries)) != len(entries):
         errors.append('Duplicate entries in allowlist')
     allowed = set(entries)
-    if '--check-tracked' in sys.argv:
-        tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).split(b'\0')
-        if {os.fsdecode(path) for path in tracked if path} != allowed:
-            errors.append('Tracked files and publication allowlist differ')
+    check_tracked = '--check-tracked' in sys.argv
+    if check_tracked:
+        try:
+            tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).split(b'\0')
+        except (OSError, subprocess.CalledProcessError) as exc:
+            errors.append(f'Failed to inspect tracked files: {exc}')
+        else:
+            if {os.fsdecode(path) for path in tracked if path} != allowed:
+                errors.append('Tracked files and publication allowlist differ')
+    allowed_dot_paths = {'.gitignore', '.github/workflows/mac-ci.yml', '.github/workflows/release-v1.0.1.yml', '.github/workflows/release-v1.0.1b.yml', '.github/workflows/release-v1.0.1c.yml', '.github/workflows/release-v1.0.1d.yml', '.github/workflows/release-v1.0.1e.yml', '.github/workflows/release-v1.0.1f.yml', '.github/workflows/release-v1.1.0.yml', '.github/workflows/release-v1.1.1.yml', '.github/workflows/release-v1.1.2.yml', '.github/workflows/release-v1.1.3.yml', '.github/workflows/release-v1.1.4.yml'}
     for name in entries:
         rel = Path(name)
-        if rel.is_absolute() or '..' in rel.parts or name.startswith('.') and name not in {'.gitignore', '.github/workflows/mac-ci.yml', '.github/workflows/release-v1.0.1.yml', '.github/workflows/release-v1.0.1b.yml', '.github/workflows/release-v1.0.1c.yml', '.github/workflows/release-v1.0.1d.yml', '.github/workflows/release-v1.0.1e.yml', '.github/workflows/release-v1.0.1f.yml', '.github/workflows/release-v1.1.0.yml', '.github/workflows/release-v1.1.1.yml', '.github/workflows/release-v1.1.2.yml', '.github/workflows/release-v1.1.3.yml', '.github/workflows/release-v1.1.4.yml'}:
+        has_dot_part = any(part.startswith('.') for part in rel.parts)
+        if rel.is_absolute() or '..' in rel.parts or (has_dot_part and name not in allowed_dot_paths):
             errors.append(f'Unsafe manifest path: {name}')
             continue
-        if RISKY_NAMES.search(rel.name):
-            errors.append(f'Forbidden file name: {name}')
+        if any(RISKY_NAMES.search(part) for part in rel.parts):
+            errors.append(f'Forbidden file or directory name: {name}')
         file = ROOT / rel
-        if file.is_symlink() or not file.is_file():
+        if file.is_symlink() or not file.is_file() or not file.resolve().is_relative_to(ROOT):
             errors.append(f'Missing/nonregular/symlink: {name}')
             continue
         try:
-            data = file.read_bytes()
+            if check_tracked:
+                data = subprocess.check_output(['git', 'show', f':{name}'], cwd=ROOT)
+            else:
+                data = file.read_bytes()
             if name in APPROVED_BINARY_BLOBS:
                 git_blob = hashlib.sha1(
                     b'blob ' + str(len(data)).encode('ascii') + b'\x00' + data
