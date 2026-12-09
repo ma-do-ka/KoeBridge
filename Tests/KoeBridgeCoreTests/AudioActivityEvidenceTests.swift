@@ -131,9 +131,19 @@ struct AudioActivityEvidenceTests {
         // Exact digital silence and unusable evidence stay fail-closed.
         #expect(AudioActivityPolicy.requiresReview(silence, transcriptSource: .cloud, hasTranscript: true))
         #expect(AudioActivityPolicy.requiresReview(unavailable, transcriptSource: .cloud, hasTranscript: true))
-        // Apple on-device results — primary or rescue — keep the veto.
+        // Apple on-device recognition chosen as the primary engine keeps the veto.
         #expect(AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .onDevice, hasTranscript: true))
         #expect(!AudioActivityPolicy.requiresReview(verified, transcriptSource: .onDevice, hasTranscript: true))
+        // On-device rescue after a cloud failure releases the .uncertain
+        // hold on a non-empty transcript (owner decision 2026-12-09: the
+        // alternative is losing the dictation), while an empty rescue
+        // transcript still corroborates nothing.
+        #expect(!AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .onDeviceRescue, hasTranscript: true))
+        #expect(AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .onDeviceRescue, hasTranscript: false))
+        // Exact digital silence and unusable evidence stay fail-closed
+        // for rescue too.
+        #expect(AudioActivityPolicy.requiresReview(silence, transcriptSource: .onDeviceRescue, hasTranscript: true))
+        #expect(AudioActivityPolicy.requiresReview(unavailable, transcriptSource: .onDeviceRescue, hasTranscript: true))
         // An empty or absent transcript corroborates nothing.
         #expect(AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .cloud, hasTranscript: false))
         #expect(AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .none, hasTranscript: false))
