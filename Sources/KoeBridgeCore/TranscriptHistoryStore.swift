@@ -40,10 +40,11 @@ public struct TranscriptHistoryStore {
                     updated[i].delivery = .interruptedDelivery
                     updated[i].deliveryDetail = detail
                 }
-                if !pending.allSatisfy({ entries[$0].deliveryDetail == nil }) || !applyBatch(updated) {
-                    for record in entries where record.delivery == .pending {
-                        updateDelivery(record.id, to: .interruptedDelivery, detail: detail)
-                    }
+                if pending.allSatisfy({ entries[$0].deliveryDetail == nil }), applyBatch(updated) {
+                    return
+                }
+                for record in entries where record.delivery == .pending {
+                    updateDelivery(record.id, to: .interruptedDelivery, detail: detail)
                 }
             }
         } catch {

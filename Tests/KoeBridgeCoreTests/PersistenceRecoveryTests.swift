@@ -130,6 +130,25 @@ struct PersistenceRecoveryTests {
         #expect(try RecentTranscriptArchive(fileURL: url).entries == store.entries)
     }
 
+    @Test func pendingRowsWithPriorDetailRecoverIndividuallyOnLaunch() throws {
+        let directory = root()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("history.json")
+        var archive = try RecentTranscriptArchive(fileURL: url)
+        for detail: String? in [nil, "prior status"] {
+            var row = TranscriptRecord(engine: "test", text: "fixture", isPartial: false, delivery: .pending)
+            row.deliveryDetail = detail
+            try archive.insert(row)
+        }
+        let store = TranscriptHistoryStore(fileURL: url)
+        #expect(store.loadOutcome == .loaded && store.entries.count == 2)
+        for row in store.entries {
+            #expect(row.delivery == .interruptedDelivery)
+            #expect(row.deliveryDetail?.contains("再送の前に") == true)
+        }
+        #expect(try RecentTranscriptArchive(fileURL: url).entries == store.entries)
+    }
+
     @Test func byteBudgetEvictsOldestAndRejectedResultsDoNotPoisonLaterSaves() throws {
         let directory = root()
         defer { try? FileManager.default.removeItem(at: directory) }
