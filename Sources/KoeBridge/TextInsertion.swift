@@ -33,13 +33,16 @@ import KoeBridgeCore
         let postedAt: TimeInterval
         let verifiedAt: TimeInterval
 
+        func containsCapture(at uptime: TimeInterval) -> Bool {
+            uptime >= postedAt && uptime <= verifiedAt
+        }
+
         func rebased(_ candidate: InsertionTarget) -> InsertionTarget? {
             guard !candidate.isBlocked else { return nil }
             let reconciliation = InsertionReceiptPolicy.reconcile(
                 candidate.textSnapshot, using: proof,
                 sameTarget: candidate.sameField(as: target), eventsPosted: true,
-                capturedDuringSubmission: candidate.capturedAt >= postedAt
-                    && candidate.capturedAt <= verifiedAt)
+                capturedDuringSubmission: containsCapture(at: candidate.capturedAt))
             guard case .rebased(let snapshot) = reconciliation else { return nil }
             return candidate.rebased(to: snapshot)
         }
@@ -110,7 +113,7 @@ import KoeBridgeCore
                         .window: .token(window),
                         .selection: .token(candidate.textSnapshot == nil ? .unavailable : .ok),
                         .capturedDuring: receipt.map {
-                            .flag(candidate.capturedAt >= $0.postedAt && candidate.capturedAt <= $0.verifiedAt)
+                            .flag($0.containsCapture(at: candidate.capturedAt))
                         } ?? .token(.unknown)
                     ]
                     if let related { values[.relatedTake] = .identifier(related) }
@@ -136,7 +139,7 @@ import KoeBridgeCore
                 sameTarget: candidate.sameField(as: target), eventsPosted: eventsPosted,
                 mayShareTarget: candidate.sameElement(as: target),
                 capturedDuringSubmission: receipt.map {
-                    candidate.capturedAt >= $0.postedAt && candidate.capturedAt <= $0.verifiedAt
+                    $0.containsCapture(at: candidate.capturedAt)
                 } ?? false)
             switch reconciliation {
             case .unchanged:

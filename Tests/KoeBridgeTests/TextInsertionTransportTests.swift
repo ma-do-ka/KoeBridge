@@ -462,6 +462,12 @@ import KoeBridgeCore
         let after = try #require(InsertionReceiptPolicy.expectedAfter(before: before, inserted: "語"))
         let proof = try #require(InsertionReceiptPolicy.verify(before: before, inserted: "語", after: after, sameTarget: true, fieldNature: .normal))
         let receipt = TextInsertion.Receipt(target: delivery, proof: proof, postedAt: 1, verifiedAt: 2)
+        #expect(!receipt.containsCapture(at: Double(1).nextDown))
+        #expect(receipt.containsCapture(at: 1))
+        #expect(receipt.containsCapture(at: 1.5))
+        #expect(receipt.containsCapture(at: 2))
+        #expect(!receipt.containsCapture(at: Double(2).nextUp))
+        #expect(!receipt.containsCapture(at: .nan))
         let verified = TextInsertion.Report(outcome: .verifiedInserted, reason: "verified_value_and_selection",
                                            receipt: receipt, eventsPosted: true, target: delivery, diagnostics: nil, resultUptimeMS: 2_000)
         #expect(verified.unverifiedTarget == nil)
