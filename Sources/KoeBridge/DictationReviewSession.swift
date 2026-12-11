@@ -21,13 +21,13 @@ import KoeBridgeCore
     private let vocabulary: [String]
     private let style: TranscriptionStyle
     private let japaneseHint: Bool
-    private let context: CapturedContext?
+    private let context: @MainActor () -> CapturedContext?
     private var audio: Data
     private var ended = false
 
     init(originalText: String, engine: RecognitionMode?, options: TranscriptionOptions,
          stoppedAt: Date?, audio: Data, vocabulary: [String], style: TranscriptionStyle,
-         japaneseHint: Bool, context: CapturedContext? = nil) {
+         japaneseHint: Bool, context: @escaping @MainActor () -> CapturedContext? = { nil }) {
         self.context = context
         self.originalText = originalText
         self.engine = engine
@@ -73,10 +73,11 @@ import KoeBridgeCore
                                       note: "追加チェックの時間・音声サイズ・APIキーの条件を満たさないため、元の確定文を使用しました。")
             return originalText
         }
+        onAudioRecheck()
+        let context = self.context()
         if let context, context.prompt != nil {
             DiagnosticLog.record("context injected fields=\(context.fields)")
         }
-        onAudioRecheck()
         usage.startedAt = Date()
         usage.audioBytes = audio.count
         do {

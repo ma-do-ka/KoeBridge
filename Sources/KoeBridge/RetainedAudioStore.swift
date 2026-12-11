@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import Darwin
 import KoeBridgeCore
 
 /// Main-actor owner; commits and consent changes are synchronous, so an old
@@ -23,10 +24,52 @@ import KoeBridgeCore
     init(directory: URL = RecentTranscriptArchive.defaultFileURL.deletingLastPathComponent()
         .appendingPathComponent("RetainedAudio", isDirectory: true), capacity: Int = 250_000_000,
         attributes: @escaping (URL) throws -> [FileAttributeKey: Any] = { try FileManager.default.attributesOfItem(atPath: $0.path) },
-        readData: @escaping @Sendable (URL) throws -> Data = { try Data(contentsOf: $0) }) {
+        readData: @escaping @Sendable (URL) throws -> Data = { try RetainedAudioStore.readWAV($0) }) {
         self.attributes = attributes
         self.readData = readData
         self.directory = directory; self.capacity = capacity
+    }
+
+    private nonisolated static func withDirectory<T>(_ url: URL, _ body: (Int32) throws -> T) throws -> T {
+        let dir = Darwin.open(url.path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY)
+        guard dir >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { Darwin.close(dir) }
+        return try body(dir)
+    }
+
+    private nonisolated static func readWAV(_ url: URL) throws -> Data {
+        try withDirectory(url.deletingLastPathComponent()) { dir in
+            let fd = openat(dir, url.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else { throw ReplayError.retryableRead }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? handle.close() }
+            var info = stat()
+            let limit = GeminiRecheckWire.maximumPCMBytes + 44
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_size >= 44, info.st_size <= limit else { throw ReplayError.retryableRead }
+            var data = Data()
+            while let part = try handle.read(upToCount: min(64 * 1024, limit + 1 - data.count)), !part.isEmpty {
+                data.append(part)
+                guard data.count <= limit else { throw ReplayError.retryableRead }
+            }
+            return data
+        }
+    }
+
+    private func writeWAV(_ wav: Data, to file: URL) throws {
+        try Self.withDirectory(directory) { dir in
+            _ = fchmod(dir, 0o700)
+            // The normal sweep also removes staging files left by an interrupted write.
+            let name = ".retained-" + UUID().uuidString + ".wav"
+            let fd = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+            guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+            defer { _ = unlinkat(dir, name, 0) }
+            let staged = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            guard fchmod(fd, 0o600) == 0 else { throw CocoaError(.fileWriteNoPermission) }
+            try staged.write(contentsOf: wav)
+            try staged.close()
+            guard renameat(dir, name, dir, file.lastPathComponent) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        }
     }
 
     private func url(for record: TranscriptRecord) -> URL {
@@ -43,10 +86,8 @@ import KoeBridgeCore
             let manager = FileManager.default
             try manager.createDirectory(at: directory, withIntermediateDirectories: true,
                                         attributes: [.posixPermissions: 0o700])
-            try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
             let file = url(for: record)
-            try PCM16WAV.encode(pcm).write(to: file, options: .atomic)
-            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            try writeWAV(PCM16WAV.encode(pcm), to: file)
             history.updateAudio(record.id, asset: .init(relativeFileName: file.lastPathComponent,
                 pcmByteCount: pcm.count, recordedAt: record.recordedAt,
                 expiresAt: record.recordedAt.addingTimeInterval(Self.lifetime)))
@@ -68,7 +109,6 @@ import KoeBridgeCore
                 }
             }
         } catch {
-            remove(url(for: record))
             DiagnosticLog.record("retained audio write failed")
         }
         sweep(history: &history, observedID: record.id, observedAttributes: observedAttributes)
@@ -89,8 +129,20 @@ import KoeBridgeCore
     }
 
     private func wavFiles() -> [URL] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return files.filter { $0.pathExtension.lowercased() == "wav" }
+        let fd = Darwin.open(directory.path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY)
+        guard fd >= 0 else { return [] }
+        guard let stream = fdopendir(fd) else { Darwin.close(fd); return [] }
+        defer { closedir(stream) }
+        var files: [URL] = []
+        while let entry = readdir(stream) {
+            let name = withUnsafeBytes(of: &entry.pointee.d_name) {
+                String(validatingCString: $0.bindMemory(to: CChar.self).baseAddress!)
+            }
+            if let name, (name as NSString).pathExtension.lowercased() == "wav" {
+                files.append(directory.appendingPathComponent(name))
+            }
+        }
+        return files
     }
 
     /// Called at launch, after writes, after archive mutations, and before replay.
@@ -101,6 +153,11 @@ import KoeBridgeCore
         validUntil = .distantPast
         guard canSweep(history) else { return [] }
         var retryable: Set<UUID> = []
+        var directoryInfo = stat()
+        if lstat(directory.path, &directoryInfo) == 0, directoryInfo.st_mode & S_IFMT != S_IFDIR {
+            DiagnosticLog.record("retained_audio_sweep_held reason=directory_unavailable")
+            return history.referencedAudioIDs
+        }
         let records = history.entries
         let liveNames = Set(history.referencedAudioIDs.map { $0.uuidString + ".wav" })
         let files = wavFiles()
@@ -221,11 +278,15 @@ import KoeBridgeCore
 
     private func remove(_ url: URL) {
         do {
-            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-            guard attributes[.type] as? FileAttributeType == .typeRegular else { return }
-            if unlink(url.path) != 0 && errno != ENOENT { DiagnosticLog.record("retained audio deletion failed") }
+            try Self.withDirectory(directory) { dir in
+                var info = stat()
+                let name = url.lastPathComponent
+                guard fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                      info.st_mode & S_IFMT == S_IFREG else { return }
+                if unlinkat(dir, name, 0) != 0 && errno != ENOENT { throw CocoaError(.fileWriteUnknown) }
+            }
         }
-        catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError {
+        catch let error as POSIXError where error.code == .ENOENT {
             // An already-missing file needs no deletion diagnostic.
         }
         catch { DiagnosticLog.record("retained audio deletion failed") }

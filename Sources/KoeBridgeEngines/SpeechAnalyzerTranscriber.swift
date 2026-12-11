@@ -44,7 +44,7 @@ import KoeBridgeCore
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                EngineDiagnostics.record("speechAnalyzer failed: \(error.localizedDescription)")
+                EngineDiagnostics.record(DiagnosticLogPolicy.failure("speechAnalyzer failed", error: error))
                 throw LocalError.recognitionFailure(UserFacingErrorMessage.message(for: error, operation: "ローカル音声認識"))
             }
             try checkStartupCancellation()
@@ -73,7 +73,7 @@ import KoeBridgeCore
                         self.state.receiveFailure(LocalError.endedBeforeAudio.localizedDescription)
                     }
                 } catch {
-                    EngineDiagnostics.record("speechAnalyzer results failed: \(error.localizedDescription)")
+                    EngineDiagnostics.record(DiagnosticLogPolicy.failure("speechAnalyzer results failed", error: error))
                     self?.state.receiveFailure(UserFacingErrorMessage.message(for: error, operation: "ローカル音声認識"))
                 }
             }
@@ -193,7 +193,7 @@ import KoeBridgeCore
             do {
                 try convertAndYield(nil, converter: converter, continuation: continuation)
             } catch {
-                EngineDiagnostics.record("speechAnalyzer audio drain failed: \(error.localizedDescription)")
+                EngineDiagnostics.record(DiagnosticLogPolicy.failure("speechAnalyzer audio drain failed", error: error))
                 state.receiveFailure((error as? LocalError)?.errorDescription
                     ?? UserFacingErrorMessage.message(for: error, operation: "音声データの変換"))
                 continuation.finish()
@@ -207,7 +207,7 @@ import KoeBridgeCore
                     try await analyzer.finalizeAndFinishThroughEndOfInput()
                     if let self, self.state.analyzerFinished(.finalizeSucceeded) { self.onUpdate?(self.state.preview) }
                 } catch {
-                    EngineDiagnostics.record("speechAnalyzer finalization failed: \(error.localizedDescription)")
+                    EngineDiagnostics.record(DiagnosticLogPolicy.failure("speechAnalyzer finalization failed", error: error))
                     self?.state.receiveFailure(UserFacingErrorMessage.message(for: error, operation: "ローカル音声認識の確定"))
                 }
             }

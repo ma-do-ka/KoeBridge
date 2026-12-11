@@ -5,6 +5,11 @@ public struct MeetingTranscript: Sendable {
     public static let maxOffsetSeconds: TimeInterval = 365 * 24 * 60 * 60
     public static let maximumSegments = 10_000
 
+    // Leave room in the 12 MiB history archive for JSON escaping and segment labels.
+    public static let maximumTextBytes = 1024 * 1024
+    public private(set) var truncated = false
+    private var textBytes = 0
+
     private static func sanitizedOffset(_ offset: TimeInterval) -> TimeInterval {
         guard offset.isFinite else { return 0 }
         return min(max(0, offset), maxOffsetSeconds)
@@ -28,8 +33,25 @@ public struct MeetingTranscript: Sendable {
     public init() {}
     public mutating func append(source: Source, offset: TimeInterval, text: String) {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, segments.count < Self.maximumSegments else { return }
-        segments.append(.init(source: source, offset: Self.sanitizedOffset(offset), text: value))
+        guard !truncated, !value.isEmpty else { return }
+        guard segments.count < Self.maximumSegments else { truncated = true; return }
+        let remaining = Self.maximumTextBytes - textBytes
+        if value.utf8.count <= remaining {
+            segments.append(.init(source: source, offset: offset, text: value))
+            textBytes += value.utf8.count
+        } else {
+            truncated = true
+            var end = value.startIndex
+            for character in value {
+                let size = character.utf8.count
+                guard size <= Self.maximumTextBytes - textBytes else { break }
+                textBytes += size
+                end = value.index(after: end)
+            }
+            if end != value.startIndex {
+                segments.append(.init(source: source, offset: offset, text: String(value[..<end])))
+            }
+        }
     }
     public var text: String {
         segments.sorted {

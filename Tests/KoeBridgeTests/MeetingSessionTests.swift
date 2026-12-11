@@ -73,6 +73,19 @@ import KoeBridgeEngines
         #expect(events.allSatisfy { $0.engine == .apple && $0.outcome == .success })
     }
 
+    @Test func oversizedMeetingFinishesOnceAsPartialWithNotice() async {
+        let session = MeetingSession(engine: .local, vocabulary: [], style: .verbatim,
+            japaneseHint: false, apiKey: nil, microphoneUID: "")
+        await withCheckedContinuation { done in
+            session.onFinished = { text, partial in
+                #expect(partial && session.stopping)
+                #expect(text.contains("保存上限"))
+                done.resume()
+            }
+            session.start { chunk, _ in chunk.finalText = String(repeating: "a", count: 1_048_577) }
+        }
+    }
+
     @Test func stopOutcomesSurviveHistoryReload() async throws {
         for (losses, recognitionFailed) in [(1, false), (0, true), (0, false)] {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

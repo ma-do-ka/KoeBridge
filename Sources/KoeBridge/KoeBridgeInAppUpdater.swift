@@ -164,7 +164,7 @@ import KoeBridgeCore
         return true
     }
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
-        DiagnosticLog.record("updater aborted: \(error.localizedDescription)")
+        DiagnosticLog.record(DiagnosticLogPolicy.failure("updater aborted", error: error))
         resumeInstallation?.cancel(); resumeInstallation = nil
         installationCommitted = false
         blocksRecording = false
@@ -173,7 +173,7 @@ import KoeBridgeCore
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
         if resumeInstallation == nil && !installationCommitted { blocksRecording = false }
         if let error, !noUpdateFound {
-            DiagnosticLog.record("updater cycle finished with error: \(error.localizedDescription)")
+            DiagnosticLog.record(DiagnosticLogPolicy.failure("updater cycle finished with error", error: error))
             message = Self.errorMessage(for: error)
         }
     }

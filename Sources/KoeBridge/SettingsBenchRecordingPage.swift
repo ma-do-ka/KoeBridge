@@ -20,7 +20,7 @@ struct SettingsBenchRecordingPage: View {
     private var recordButtonDisabled: Bool {
         if coordinator.state == .stopping { return true }
         if coordinator.state == .idle {
-            return controller.busy || controller.phase != .idle || controller.meetingRunning || nativeUpdater.blocksRecording
+            return coordinator.canRetrySave || controller.busy || controller.phase != .idle || controller.meetingRunning || nativeUpdater.blocksRecording
         }
         return false
     }
@@ -189,6 +189,9 @@ struct SettingsBenchRecordingPage: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                if coordinator.canRetrySave {
+                    Button("WAVファイルの保存を再試行") { coordinator.retrySave() }
                 }
                 if coordinator.recordedCount == coordinator.totalCount {
                     Label("48クリップすべて録音済みです。下のリストから任意の項目を選んで再録音できます。", systemImage: "checkmark.seal.fill")

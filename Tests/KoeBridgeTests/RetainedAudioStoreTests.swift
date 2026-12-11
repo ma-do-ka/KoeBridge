@@ -5,6 +5,21 @@ import KoeBridgeCore
 @testable import KoeBridge
 
 @MainActor struct DiagnosticWriterTests {
+    @Test func failureDiagnosticWritesOnlyOperationAndNumericCode() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DiagnosticFileStore(fileURL: root.appendingPathComponent("main"))
+        let writer = DiagnosticWriter(main: store, microphone: store)
+        let error = NSError(domain: "fixture-domain", code: 17,
+            userInfo: [NSLocalizedDescriptionKey: "fixture-private-description", NSFilePathErrorKey: "fixture-private-file"])
+        DiagnosticLog.record({ DiagnosticLogPolicy.failure("updater aborted", error: error) },
+                             enabled: { true }, writer: writer)
+        writer.flush()
+        let persisted = try String(contentsOf: store.fileURL, encoding: .utf8)
+        #expect(persisted.contains("updater aborted; code=17"))
+        #expect(!persisted.contains("fixture-"))
+    }
+
     @Test func orderedMirrorsAndRotationMatchSynchronousStores() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -97,6 +112,29 @@ import KoeBridgeCore
         #expect(history.loadOutcome == .empty)
         store.reconcileAtLaunch(history: &history, retentionEnabled: true)
         #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test func replacedReplayPathAndLinkedRetentionDirectoryAreNotFollowed() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var history = TranscriptHistoryStore(fileURL: root.appendingPathComponent("history.json"))
+        _ = history.remember("fixture", isPartial: false, delivery: .reviewRequired, engine: "test")
+        let record = try #require(history.entries.first)
+        let directory = root.appendingPathComponent("audio")
+        let store = RetainedAudioStore(directory: directory)
+        store.write(pcm: Data([1, 0]), record: record, history: &history)
+        let source = try store.prepareRead(record.id, history: &history)
+        let moved = root.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: directory, to: moved)
+        try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: moved)
+        #expect(throws: RetainedAudioStore.ReplayError.retryableRead) { try source.load() }
+        store.clear(history: &history)
+        let original = moved.appendingPathComponent(source.file.lastPathComponent)
+        #expect(try PCM16WAV.extractPCM(Data(contentsOf: original)) == Data([1, 0]))
+        try FileManager.default.removeItem(at: directory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: source.file, withDestinationURL: original)
+        #expect(throws: RetainedAudioStore.ReplayError.retryableRead) { try source.load() }
     }
 
     @Test func retryableReplayAndExplicitDeletionScope() throws {

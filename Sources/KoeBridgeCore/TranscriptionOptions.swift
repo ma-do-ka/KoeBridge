@@ -128,13 +128,24 @@ public struct SettingsArray<Row: Codable> {
     }
 
     @discardableResult public mutating func save(_ updated: [Row]) -> Bool {
-        guard original == defaults.object(forKey: key) as? NSObject else { reload(); return false }
-        guard state != .corrupt, let data = try? JSONEncoder().encode(updated) else { return false }
+        guard let data = prepareSave(updated) else { return false }
+        commitPrepared(updated, data: data)
+        return true
+    }
+
+    // Paired vocabulary deletes validate both snapshots before updating either
+    // defaults value. The owner must keep preparation and commit synchronous.
+    mutating func prepareSave(_ updated: [Row]) -> Data? {
+        guard original == defaults.object(forKey: key) as? NSObject else { reload(); return nil }
+        guard state != .corrupt else { return nil }
+        return try? JSONEncoder().encode(updated)
+    }
+
+    mutating func commitPrepared(_ updated: [Row], data: Data) {
         defaults.set(data, forKey: key)
         original = data as NSData
         rows = updated
         state = .loaded
-        return true
     }
 
     public mutating func resetCorruptValue() {

@@ -197,6 +197,7 @@ private struct ProtectedAppsSettings: View {
             ProtectedApp(bundleIdentifier: bundle, displayName: displayName),
             in: controller.protectedApps
         )
+        guard !controller.protectedAppsSaveFailed else { return }
         selectedBundle = ""
         manualBundle = ""
     }
@@ -212,6 +213,10 @@ private struct ProtectedAppsSettings: View {
                 .settingsControlFocus("protected-apps")
                 .accessibilityLabel("証拠を最小化するアプリを起動中のアプリから選択")
 
+                if controller.protectedAppsSaveFailed {
+                    Text("設定を保存できませんでした。一覧を確認して再試行してください。")
+                        .font(.caption).foregroundStyle(.red)
+                }
                 if controller.protectedAppsStore.state == .corrupt {
                     CorruptSettingsNotice(reset: controller.resetProtectedApps)
                 } else if controller.protectedApps.isEmpty {

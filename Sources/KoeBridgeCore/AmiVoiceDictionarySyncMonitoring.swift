@@ -306,11 +306,69 @@ public actor AmiVoiceDictionarySyncMonitor {
     private let engine: AmiVoiceDictionarySyncEngine
     private let now: @Sendable () -> Date
 
+    // observe suspends inside engine transitions. A reset or a second pass
+    // must see the committed counters from that pass, including pending writes.
+    private var writing = false
+    private var writers: [CheckedContinuation<Void, Never>] = []
+
+    private func acquireWriter() async {
+        if !writing { writing = true; return }
+        await withCheckedContinuation { writers.append($0) }
+    }
+
+    private func releaseWriter() {
+        if writers.isEmpty { writing = false }
+        else { writers.removeFirst().resume() }
+    }
+
+    private struct PendingRows<Row: Equatable, Key: Hashable> {
+        let base: [Row]
+        let desired: [Row]
+        let key: (Row) -> Key
+
+        // A conflict reloads the external writer's rows. Reapply only changes
+        // whose original row still matches. Preserve newer edits and additions.
+        func merged(with current: [Row]) -> [Row] {
+            let before = Dictionary(base.map { (key($0), $0) }, uniquingKeysWith: { a, _ in a })
+            let after = Dictionary(desired.map { (key($0), $0) }, uniquingKeysWith: { a, _ in a })
+            let present = Set(current.map(key))
+            return current.compactMap { row in
+                let id = key(row)
+                return before[id] == row ? after[id] : row
+            } + desired.filter { before[key($0)] == nil && !present.contains(key($0)) }
+        }
+    }
+
+    private struct RecordKey: Hashable {
+        let entry: UUID
+        let profile: AmiVoiceDictionaryProfileKey
+    }
+    private var pendingRecords: PendingRows<AmiVoiceDictionaryMonitoringRecord, RecordKey>?
+    private var pendingObserved: PendingRows<AmiVoiceDictionaryObservedCorrection, UUID>?
+    private let onSaveFailure: @Sendable () -> Void
+
+    private func recordsForRead() -> [AmiVoiceDictionaryMonitoringRecord] {
+        let rows = store.loadMonitoringRecords()
+        return pendingRecords?.merged(with: rows) ?? rows
+    }
+
+    private func saveRecords(_ records: [AmiVoiceDictionaryMonitoringRecord]) {
+        let stored = store.loadMonitoringRecords()
+        if store.saveMonitoringRecords(records) { pendingRecords = nil }
+        else {
+            pendingRecords = PendingRows(base: stored, desired: records,
+                key: { RecordKey(entry: $0.entryID, profile: $0.profileKey) })
+            onSaveFailure()
+        }
+    }
+
     public init(
         store: AmiVoiceDictionarySyncStore,
         engine: AmiVoiceDictionarySyncEngine,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        onSaveFailure: @escaping @Sendable () -> Void = {}
     ) {
+        self.onSaveFailure = onSaveFailure
         self.store = store
         self.engine = engine
         self.now = now
@@ -327,8 +385,11 @@ public actor AmiVoiceDictionarySyncMonitor {
         learnedTerms: [LearnedTerm],
         for key: AmiVoiceDictionaryProfileKey
     ) async -> AmiVoiceDictionaryMonitoringReport {
+        await acquireWriter()
+        defer { releaseWriter() }
         let evaluatedAt = now()
-        let observed = store.loadObservedCorrections()
+        let stored = store.loadObservedCorrections()
+        let observed = pendingObserved?.merged(with: stored) ?? stored
         var observedByID = Dictionary(
             observed.map { ($0.termID, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -360,13 +421,19 @@ public actor AmiVoiceDictionarySyncMonitor {
             if lhs.occurredAt != rhs.occurredAt { return lhs.occurredAt < rhs.occurredAt }
             return lhs.term.id.uuidString < rhs.term.id.uuidString
         }
-        if !events.isEmpty {
+        if !events.isEmpty || pendingObserved != nil {
             let retentionCutoff = evaluatedAt.addingTimeInterval(-AmiVoiceDictionaryMonitoringPolicy.observedCorrectionRetention)
             let updated = observedByID.values.filter { $0.lastObservedAt >= retentionCutoff }
-            _ = store.saveObservedCorrections(updated.sorted { $0.createdAt < $1.createdAt })
+            let desired = updated.sorted { $0.createdAt < $1.createdAt }
+            if store.saveObservedCorrections(desired) { pendingObserved = nil }
+            else {
+                pendingObserved = PendingRows(base: stored, desired: desired, key: { $0.termID })
+                onSaveFailure()
+            }
         }
 
         guard store.automaticSyncEnabled else {
+            if pendingRecords != nil { saveRecords(recordsForRead()) }
             return AmiVoiceDictionaryMonitoringReport(
                 monitoringActive: false,
                 evaluatedEntryCount: 0,
@@ -375,7 +442,7 @@ public actor AmiVoiceDictionarySyncMonitor {
             )
         }
 
-        var records = store.loadMonitoringRecords()
+        var records = recordsForRead()
         var recordsChanged = false
         let rows = store.loadEntries()
         let liveEntryIDs = Set(rows.map(\.id))
@@ -512,8 +579,8 @@ public actor AmiVoiceDictionarySyncMonitor {
             recordsChanged = upsert(record, into: &records) || recordsChanged
         }
 
-        if recordsChanged {
-            _ = store.saveMonitoringRecords(records)
+        if recordsChanged || pendingRecords != nil {
+            saveRecords(records)
         }
         return AmiVoiceDictionaryMonitoringReport(
             monitoringActive: true,
@@ -527,8 +594,10 @@ public actor AmiVoiceDictionarySyncMonitor {
     /// Resets both counters and re-arms the 24-hour quarantine guard. Creates
     /// the bookkeeping row when the entry has not been monitored yet so the
     /// guard still applies.
-    public func resetCorrectionTracking(entryID: UUID, for key: AmiVoiceDictionaryProfileKey) {
-        var records = store.loadMonitoringRecords()
+    public func resetCorrectionTracking(entryID: UUID, for key: AmiVoiceDictionaryProfileKey) async {
+        await acquireWriter()
+        defer { releaseWriter() }
+        var records = recordsForRead()
         if let index = records.firstIndex(where: { $0.entryID == entryID && $0.profileKey == key }) {
             records[index].reCorrectionTimestamps = []
             records[index].reverseCorrectionTimestamps = []
@@ -540,16 +609,16 @@ public actor AmiVoiceDictionarySyncMonitor {
                 lastManualEditAt: now()
             ))
         }
-        _ = store.saveMonitoringRecords(records)
+        saveRecords(records)
     }
 
     /// Bookkeeping surface for B-4: all monitoring records for one profile.
     public func monitoringRecords(for key: AmiVoiceDictionaryProfileKey) -> [AmiVoiceDictionaryMonitoringRecord] {
-        store.loadMonitoringRecords().filter { $0.profileKey == key }
+        recordsForRead().filter { $0.profileKey == key }
     }
 
     public func monitoringRecord(entryID: UUID, for key: AmiVoiceDictionaryProfileKey) -> AmiVoiceDictionaryMonitoringRecord? {
-        store.loadMonitoringRecords().first { $0.entryID == entryID && $0.profileKey == key }
+        recordsForRead().first { $0.entryID == entryID && $0.profileKey == key }
     }
 
     /// Deterministic 64-bit FNV-1a fingerprint of the normalized

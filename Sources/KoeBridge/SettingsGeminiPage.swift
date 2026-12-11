@@ -28,7 +28,7 @@ struct SettingsGeminiPage: View {
                             .textFieldStyle(.roundedBorder)
                             .settingsControlFocus("apikey").settingsTarget("apikey")
                         HStack(spacing: 10) {
-                            Label(controller.hasKey ? "キーチェーンに登録済み" : "APIキー未登録",
+                            Label(controller.keyRegistration(.gemini).label,
                                   systemImage: controller.hasKey ? "checkmark.circle.fill" : "circle.dashed")
                                 .font(.callout).foregroundStyle(.secondary)
                             Spacer()
@@ -38,7 +38,7 @@ struct SettingsGeminiPage: View {
                                     apiKeyDraft = ""
                                     apiKeyNotice = "APIキーを保存しました"
                                 } catch {
-                                    DiagnosticLog.record("API key save failed: \(error.localizedDescription)")
+                                    DiagnosticLog.record(DiagnosticLogPolicy.failure("API key save failed", error: error))
                                     let mappedError: Error
                                     if let keyError = error as? KeychainStore.KeyError, case .security(let status) = keyError {
                                         mappedError = NSError(domain: NSOSStatusErrorDomain, code: Int(status))

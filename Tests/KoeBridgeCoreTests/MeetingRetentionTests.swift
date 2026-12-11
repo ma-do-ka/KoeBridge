@@ -55,6 +55,21 @@ struct MeetingRetentionTests {
         #expect(meeting.kind == "meeting" && meeting.audioAsset == nil && meeting.delivery == .automaticPasteDisabled)
     }
 
+    @Test func segmentAndTextLimitsKeepTheLastCompleteCharacter() {
+        var many = MeetingTranscript()
+        for _ in 0..<10_000 { many.append(source: .system, offset: 0, text: "a") }
+        many.append(source: .system, offset: 1, text: " ")
+        #expect(!many.truncated && many.segments.count == 10_000)
+        many.append(source: .microphone, offset: 2, text: "b")
+        #expect(many.truncated && many.segments.count == 10_000)
+
+        var long = MeetingTranscript()
+        long.append(source: .microphone, offset: 0, text: String(repeating: "a", count: 1_048_572))
+        long.append(source: .system, offset: 1, text: "界😀")
+        long.append(source: .microphone, offset: 2, text: "z")
+        #expect(long.truncated && long.segments.count == 2 && long.segments.last?.text == "界")
+    }
+
     @Test func independentSourceTimelineSortsByCaptureRatherThanCompletion() {
         var transcript = MeetingTranscript()
         transcript.append(source: .system, offset: 9, text: "system second")

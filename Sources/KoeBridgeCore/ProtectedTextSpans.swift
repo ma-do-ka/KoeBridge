@@ -114,31 +114,42 @@ struct ProtectedTextSpans {
     private static let basePattern = try! NSRegularExpression(
         pattern: #"[\p{N}〇一二三四五六七八九十百千万億兆]++|[!-~]++"#
     )
-    private static let pathAndURLPatterns: [NSRegularExpression] = [
-        // URLs may contain Japanese punctuation. A path with an extension
-        // ends at that extension, even when a Japanese particle follows it;
-        // otherwise an unspaced paragraph would all become protected text.
-        #"(?:[A-Za-z][A-Za-z0-9+.-]*+://|www\.)[^\s<>"'「」『』“”‘’`]++"#,
+    private static let urlPattern = try! NSRegularExpression(
+        pattern: #"(?:[A-Za-z][A-Za-z0-9+.-]*+://|www\.)[^\s<>"'「」『』“”‘’`]++"#)
+    private static let pathPatterns: [NSRegularExpression] = [
         #"(?>[^\s。、<>"'「」『』“”‘’`/\\]*+[/\\])++[^\s<>"'「」『』“”‘’`/\\.]*+(?>\.[A-Za-z0-9]{1,12})++(?![A-Za-z0-9_.])"#,
-        #"[^\s。、<>"'「」『』“”‘’`/\\]*+[/\\][^\s。、<>"'「」『』“”‘’`]*+"#,
-        #"[^\s、<>"'「」『』“”‘’`/\\.]++(?>\.[A-Za-z0-9]{1,12})++(?![A-Za-z0-9_.])"#
+        #"[^\s。、<>"'「」『』“”‘’`/\\]*+[/\\][^\s。、<>"'「」『』“”‘’`]*+"#
     ].map { try! NSRegularExpression(pattern: $0) }
 
-    init(_ text: String, additionalPatterns: [NSRegularExpression] = []) {
-        // Quote bodies include punctuation/whitespace verbatim. ASCII runs
-        // protect URLs, paths, flags, decimals, signs, IDs and English tokens;
-        // token boundaries also prevent "foo bar" -> "foobar" acceptance.
-        var regexes = [Self.basePattern]
-        // Every path/URL pattern requires a slash, backslash or period. Skip
-        // their unanchored searches through long uninterrupted Japanese phrases.
-        if text.utf8.contains(where: { $0 == 0x2f || $0 == 0x5c || $0 == 0x2e }) {
-            regexes += Self.pathAndURLPatterns
+    private static let filenameToken = try! NSRegularExpression(pattern: #"[^\s、<>"'「」『』“”‘’`/\\]++"#)
+    private static let filenameEnd = try! NSRegularExpression(pattern: #"\.[A-Za-z0-9]{1,12}+(?![A-Za-z0-9_.])"#)
+
+    private static func filenameRanges(in text: String, range: NSRange) -> [NSRange] {
+        var result: [NSRange] = []
+        for token in filenameToken.matches(in: text, range: range) {
+            var start = token.range.location
+            // Only the last extension must be ASCII. Each dot requires at most
+            // twelve lookahead units, even in a long run with no valid suffix.
+            filenameEnd.enumerateMatches(in: text, range: token.range) { match, _, _ in
+                guard let suffix = match?.range, suffix.location > start else { return }
+                let end = NSMaxRange(suffix)
+                result.append(NSRange(location: start, length: end - start))
+                start = end
+            }
         }
+        return result
+    }
+
+    init(_ text: String, additionalPatterns: [NSRegularExpression] = []) {
+        var regexes = [Self.basePattern]
+        if text.contains("://") || text.contains("www.") { regexes.append(Self.urlPattern) }
+        if text.utf8.contains(0x2f) || text.utf8.contains(0x5c) { regexes += Self.pathPatterns }
         let fullRange = NSRange(text.startIndex..., in: text)
-        // Match each family independently: a broad path token before a URL
-        // must not hide the URL's longer, more specific protected span.
         var ranges = regexes.flatMap { regex -> [NSRange] in
             regex.matches(in: text, range: fullRange).map(\.range)
+        }
+        if text.utf8.contains(0x2e) {
+            ranges += Self.filenameRanges(in: text, range: fullRange)
         }
         let fences = CodeFences.ranges(in: text)
         ranges += fences

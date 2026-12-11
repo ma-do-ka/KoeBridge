@@ -70,7 +70,7 @@ import KoeBridgeCore
             do {
                 try SMAppService.mainApp.register()
             } catch {
-                DiagnosticLog.record("login item registration failed: \(error.localizedDescription)")
+                DiagnosticLog.record(DiagnosticLogPolicy.failure("login item registration failed", error: error))
                 registrationError = UserFacingErrorMessage.message(for: error, operation: "自動起動の登録")
             }
             refresh()
@@ -92,7 +92,7 @@ import KoeBridgeCore
                 try SMAppService.mainApp.unregister()
             } catch {
                 // Read back first; a concurrent OS-side removal is harmless.
-                DiagnosticLog.record("login item unregistration failed: \(error.localizedDescription)")
+                DiagnosticLog.record(DiagnosticLogPolicy.failure("login item unregistration failed", error: error))
                 let detail = UserFacingErrorMessage.message(for: error, operation: "自動起動の登録解除")
                 refresh()
                 if status != .notRegistered {

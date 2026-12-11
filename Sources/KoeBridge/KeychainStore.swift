@@ -34,6 +34,30 @@ enum KeychainStore {
         ]
     }
 
+    enum Registration: Equatable {
+        case registered, missing, unavailable
+
+        var label: String {
+            switch self {
+            case .registered: return "キーチェーンに登録済み"
+            case .missing: return "APIキー未登録"
+            case .unavailable: return "キーチェーンを確認できません"
+            }
+        }
+    }
+
+    static func registration(for provider: CredentialProvider,
+                             lookup: (CFDictionary) -> OSStatus = { SecItemCopyMatching($0, nil) }) -> Registration {
+        var query = baseQuery(for: provider)
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+        switch lookup(query as CFDictionary) {
+        case errSecSuccess: return .registered
+        case errSecItemNotFound: return .missing
+        default: return .unavailable
+        }
+    }
+
     // Observe registration and search-list changes made outside KoeBridge too.
     // Data-access events must be excluded: refreshing the cache reads the item.
     static let observingChanges: Bool = {

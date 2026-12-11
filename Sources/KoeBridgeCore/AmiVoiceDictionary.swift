@@ -765,6 +765,28 @@ public final class AmiVoiceDictionarySyncStore: @unchecked Sendable {
         return entriesStore.save(rows)
     }
 
+    /// The dictionary and its learned source are separate defaults values.
+    /// Validate and encode both under the writer lock before changing either.
+    /// UserDefaults itself provides no cross-process transaction or fsync receipt.
+    public func removeVocabularyEntries(_ ids: Set<UUID>?, learnedTerms: inout SettingsArray<LearnedTerm>) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let old = entriesStore.rows
+        let removedIDs = ids ?? Set(old.map(\.id))
+        let remaining = old.filter { !removedIDs.contains($0.id) }
+        let terms = learnedTerms.rows.filter { !removedIDs.contains($0.id) }
+        guard let rowData = entriesStore.prepareSave(remaining),
+              let termData = learnedTerms.prepareSave(terms) else { return false }
+        entriesStore.commitPrepared(remaining, data: rowData)
+        if terms.count != learnedTerms.rows.count { learnedTerms.commitPrepared(terms, data: termData) }
+        return true
+    }
+
+    func removeVocabularyEntries(_ ids: Set<UUID>?) -> Bool {
+        var learned = SettingsArray<LearnedTerm>("learnedTerms", defaults: defaults)
+        return removeVocabularyEntries(ids, learnedTerms: &learned)
+    }
+
     public func loadProfiles() -> [AmiVoiceDictionaryProfile] {
         lock.lock()
         defer { lock.unlock() }

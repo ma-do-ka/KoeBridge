@@ -284,15 +284,15 @@ import KoeBridgeCore
 
     static func capture(diagnostics: InputDiagnosticTrace? = nil,
                         stage: InputDiagnosticEvent.Stage = .capture, requireTextInput: Bool = false,
-                        externalText: ExternalTextAccess? = nil,
+                        externalText: ExternalTextAccess? = nil, includeBaseline: Bool = true,
                         protectedBundleIdentifiers: Set<String>? = [])
         -> (target: InsertionTarget?, reason: String) {
         captureSample(diagnostics: diagnostics, stage: stage, requireTextInput: requireTextInput,
-                      externalText: externalText, protectedBundleIdentifiers: protectedBundleIdentifiers).resolution
+                      externalText: externalText, includeBaseline: includeBaseline, protectedBundleIdentifiers: protectedBundleIdentifiers).resolution
     }
 
     static func captureSample(diagnostics: InputDiagnosticTrace?, stage: InputDiagnosticEvent.Stage,
-                              requireTextInput: Bool, externalText: ExternalTextAccess? = nil,
+                              requireTextInput: Bool, externalText: ExternalTextAccess? = nil, includeBaseline: Bool = true,
                               protectedBundleIdentifiers: Set<String>? = []) -> CaptureSample {
         let diagnostics = diagnostics?.isCollecting == true ? diagnostics : nil
         let began = diagnostics.map { _ in ProcessInfo.processInfo.systemUptime }
@@ -422,7 +422,7 @@ import KoeBridgeCore
         // Keep this delivery baseline ephemeral. External surrounding context
         // takes a fresh security-checked snapshot.
         // A second bounded attempt covers an editor consuming an earlier take.
-        if selectionAttribute == kAXSelectedTextRangeAttribute as String {
+        if includeBaseline, selectionAttribute == kAXSelectedTextRangeAttribute as String {
             for _ in 0..<2 {
                 if let observed = target.observedSnapshot(timeout: 0.04, diagnostics: diagnostics, stage: stage,
                                                           externalText: externalText) {
@@ -476,13 +476,48 @@ import KoeBridgeCore
         }
     }
 
+    /// Authorize the original AX element. The frontmost app at send time may
+    /// legitimately be a different destination for the finished transform.
+    func permitsExternalSource(_ registry: Set<String>?, reads: FocusReads = .init(),
+                               needsText: Bool = true) -> Bool {
+        guard !reads.secureInputEnabled(), receiptFieldNature != .protected,
+              let registry, let bundleIdentifier,
+              !ProtectedAppPolicy.isProtected(bundleIdentifier: bundleIdentifier, userProtected: registry),
+              CFGetTypeID(focused) == AXUIElementGetTypeID() else { return false }
+        let element = unsafeBitCast(focused, to: AXUIElement.self)
+        let owner = reads.owner(element, nil, .capture)
+        guard owner.status == .success, owner.pid == pid else { return false }
+        func read(_ name: String, _ token: Token) -> AttributeRead {
+            reads.attribute(element, name as CFString, token, .focusedElement, 0.04, nil, .capture)
+        }
+        let role = read(kAXRoleAttribute, .role)
+        let subrole = read(kAXSubroleAttribute, .subrole)
+        guard role.status == .success, let roleName = role.value as? String,
+              !role.timeoutConfigurationFailed, !subrole.timeoutConfigurationFailed,
+              Self.secureExclusionReadable(subrole.value, status: subrole.status),
+              !needsText || (subrole.status == .success && subrole.value is String) else { return false }
+        let hints = [read("AXTitle", .title), read("AXDescription", .fieldDescription),
+                     read("AXPlaceholderValue", .placeholder)]
+        guard hints.allSatisfy({ !$0.timeoutConfigurationFailed && Self.fieldHintStatusReadable($0.status)
+            && ($0.value == nil || $0.value is String) }) else { return false }
+        // Static selections (e.g. a browser page) need not be editable. Apply
+        // the sensitive-label rules independently of delivery eligibility.
+        return InsertionReceiptPolicy.fieldNature(role: roleName, subrole: subrole.value as? String,
+            editable: nil, hasTextSelection: selection != nil, bundleIdentifier: bundleIdentifier,
+            labelHints: [localizedName] + hints.map { $0.value as? String },
+            protectedBundleIdentifiers: registry) != .protected
+    }
+
     static func captureExternalSelection(
-        captureTarget: @MainActor (ExternalTextAccess) -> InsertionTarget? = { InsertionTarget.capture(externalText: $0).target },
+        protectedBundleIdentifiers: Set<String>?,
+        captureTarget: @MainActor (ExternalTextAccess) -> InsertionTarget? = { InsertionTarget.capture(externalText: $0, includeBaseline: false).target },
         reads: FocusReads = FocusReads()
     ) -> (InsertionTarget, String)? {
         let access = ExternalTextAccess()
         guard let target = captureTarget(access), !access.refused, target.selection != nil,
-              let selected = target.selectedContextText(externalText: access, reads: reads), !selected.isEmpty else { return nil }
+              target.permitsExternalSource(protectedBundleIdentifiers, reads: reads),
+              let selected = target.selectedContextText(externalText: access, reads: reads), !selected.isEmpty,
+              target.permitsExternalSource(protectedBundleIdentifiers, reads: reads) else { return nil }
         return (target, selected)
     }
 
@@ -803,6 +838,7 @@ import KoeBridgeCore
     }
 
     struct FocusReads {
+        var secureInputEnabled: @MainActor () -> Bool = { IsSecureEventInputEnabled() }
         var frontPID: @MainActor () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
         // Optional already-resolved field for transport fixtures. Live reads use both AX roots.
         var focused: (@MainActor (pid_t, Float, InputDiagnosticTrace?, InputDiagnosticEvent.Stage) -> CFTypeRef?)?

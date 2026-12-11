@@ -173,6 +173,8 @@ import KoeBridgeCore
             (wrongType, standard, false), (normal, absent, false), (normal, standard, true)] {
             var contentReads = 0
             var reads = InsertionTarget.FocusReads()
+            reads.owner = { _, _, _ in (f.pid, .success) }
+            reads.secureInputEnabled = { false }
             reads.attribute = { _, name, _, _, _, _, _ in
                 switch name as String {
                 case kAXRoleAttribute: return role
@@ -183,15 +185,15 @@ import KoeBridgeCore
                 default: return f.attribute(name as String)
                 }
             }
-            let selection = InsertionTarget.captureExternalSelection(captureTarget: { _ in target }, reads: reads)?.1
+            let selection = InsertionTarget.captureExternalSelection(protectedBundleIdentifiers: [], captureTarget: { _ in target }, reads: reads)?.1
             #expect(selection == (allowed ? text : nil))
             let context = ContextCapture.capture(target: target, app: false, selection: true,
-                                                surrounding: true, reads: reads)
+                                                surrounding: true, protectedBundleIdentifiers: [], reads: reads)
             #expect(context?.selectedText == (allowed ? text : nil))
             #expect(context?.surroundingText == (allowed ? text : nil))
             #expect((context?.prompt != nil) == allowed)
             let surroundingOnly = ContextCapture.capture(target: target, app: false, selection: false,
-                                                         surrounding: true, reads: reads)
+                                                         surrounding: true, protectedBundleIdentifiers: [], reads: reads)
             #expect(surroundingOnly?.surroundingText == (allowed ? text : nil))
             #expect(contentReads == (allowed ? 4 : 0))
 
@@ -205,25 +207,111 @@ import KoeBridgeCore
         // The earlier selection must not escape in a partially populated prompt.
         var subroleQueries = 0
         var reads = InsertionTarget.FocusReads()
+        reads.owner = { _, _, _ in (f.pid, .success) }
+        reads.secureInputEnabled = { false }
         reads.attribute = { _, name, _, _, _, _, _ in
             switch name as String {
             case kAXRoleAttribute: return normal
             case kAXSubroleAttribute:
                 subroleQueries += 1
-                return subroleQueries == 1 ? standard : timeout
+                return subroleQueries <= 2 ? standard : timeout
             case kAXSelectedTextAttribute: return f.value
             default: return f.attribute(name as String)
             }
         }
         #expect(ContextCapture.capture(target: target, app: true, selection: true,
-                                       surrounding: true, reads: reads) == nil)
+                                       surrounding: true, protectedBundleIdentifiers: [], reads: reads) == nil)
 
-        let refused = InsertionTarget.captureExternalSelection(captureTarget: { access in
+        subroleQueries = 2
+        let refused = InsertionTarget.captureExternalSelection(protectedBundleIdentifiers: [], captureTarget: { access in
             _ = target.observedSnapshot(timeout: 0.04, externalText: access, reads: reads)
             subroleQueries = 0
             return target
         }, reads: reads)
         #expect(refused == nil)
+    }
+
+    @Test func externalSelectionChecksOriginalOwnerRegistryAndChangesDuringRead() {
+        let f = Fixture()
+        f.recover()
+        let target = InsertionTarget(bundleIdentifier: f.bundle, localizedName: "Editor", pid: f.pid,
+            focused: f.field, window: f.window, selectionAttribute: kAXSelectedTextRangeAttribute,
+            selection: f.selection.value, textSnapshot: nil, capturedAt: 0, blockedReason: nil)
+        var secure = false
+        var owner = f.pid
+        var reads = InsertionTarget.FocusReads()
+        reads.owner = { _, _, _ in (owner, .success) }
+        reads.secureInputEnabled = { secure }
+        var contentReads = 0
+        var changeDuringRead = false
+        reads.attribute = { _, name, _, _, _, _, _ in
+            switch name as String {
+            case kAXRoleAttribute: return Read(value: "AXStaticText" as CFString, status: .success)
+            case kAXSubroleAttribute: return Read(value: "AXStandard" as CFString, status: .success)
+            case kAXSelectedTextAttribute:
+                contentReads += 1
+                secure = changeDuringRead
+                return Read(value: "fixture" as CFString, status: .success)
+            default: return f.attribute(name as String)
+            }
+        }
+        func capture(_ registry: Set<String>?) -> String? {
+            InsertionTarget.captureExternalSelection(protectedBundleIdentifiers: registry,
+                captureTarget: { _ in target }, reads: reads)?.1
+        }
+        #expect(capture(nil) == nil)
+        #expect(capture([f.bundle.uppercased()]) == nil)
+        owner += 1
+        #expect(capture([]) == nil)
+        owner = f.pid
+        f.placeholder = Read(value: "Passcode" as CFString, status: .success)
+        #expect(capture([]) == nil)
+        #expect(contentReads == 0)
+        f.placeholder = Read(value: nil, status: .noValue)
+        #expect(capture([]) == "fixture")
+        changeDuringRead = true
+        #expect(capture([]) == nil)
+        #expect(contentReads == 2)
+        secure = false
+        changeDuringRead = false
+        let captured = ContextCapture.capture(target: target, app: true, selection: true, surrounding: false,
+                                               protectedBundleIdentifiers: [], reads: reads)
+        #expect(captured?.forRecheck(registry: [], app: false, selection: true,
+                                     surrounding: false, reads: reads)?.selectedText == "fixture")
+        #expect(captured?.forRecheck(registry: [f.bundle], app: true, selection: true,
+                                     surrounding: true, reads: reads) == nil)
+        let appOnly = captured?.forRecheck(registry: [], app: true, selection: false,
+                                           surrounding: false, reads: reads)
+        #expect(appOnly?.fields == "app" && appOnly?.appName == "Editor")
+        secure = true
+        #expect(captured?.forRecheck(registry: [], app: true, selection: true,
+                                     surrounding: true, reads: reads) == nil)
+    }
+
+    @Test func settingsConflictReloadsStoredRowsAndAllowsExplicitRetry() throws {
+        let suite = "KoeBridge.SaveConflict." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let controller = VoiceController(storageDirectory: folder, settingsDefaults: defaults)
+        for name in ["protectedApps", "appProfiles", "snippets"] { defaults.set(Data("[]".utf8), forKey: name) }
+        let app = ProtectedApp(bundleIdentifier: "com.example.Editor", displayName: "Fixture")
+        let profile = AppProfile(bundleIdentifier: app.bundleIdentifier, displayName: app.displayName)
+        let rule = SnippetRule(trigger: "fixture", template: "synthetic")
+        controller.protectedApps = [app]
+        controller.appProfiles = [profile]
+        controller.snippets = [rule]
+        #expect(controller.protectedAppsSaveFailed && controller.protectedApps.isEmpty)
+        #expect(controller.appProfilesSaveFailed && controller.appProfiles.isEmpty)
+        #expect(controller.snippetsSaveFailed && controller.snippets.isEmpty)
+        controller.protectedApps = [app]
+        controller.appProfiles = [profile]
+        controller.snippets = [rule]
+        #expect(!controller.protectedAppsSaveFailed && !controller.appProfilesSaveFailed && !controller.snippetsSaveFailed)
+        #expect(SettingsArray<ProtectedApp>("protectedApps", defaults: defaults).rows.first?.id == app.id)
+        #expect(SettingsArray<AppProfile>("appProfiles", defaults: defaults).rows.first?.id == profile.id)
+        #expect(SettingsArray<SnippetRule>("snippets", defaults: defaults).rows.first?.id == rule.id)
     }
 
     @Test func historyFeedbackRemovesOnlyLegacyDiagnosticSuffixes() {

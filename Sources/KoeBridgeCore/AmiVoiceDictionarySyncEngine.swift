@@ -495,6 +495,10 @@ public actor AmiVoiceDictionarySyncEngine {
         guard store.automaticSyncEnabled else {
             return AmiVoiceDictionarySyncOutcome(kind: .disabled, profileKey: key, timestamp: now())
         }
+        guard inFlight.insert(key).inserted else {
+            return AmiVoiceDictionarySyncOutcome(kind: .alreadyInFlight, profileKey: key, timestamp: now())
+        }
+        defer { inFlight.remove(key) }
         guard var profile = ensureProfile(for: key) else {
             return AmiVoiceDictionarySyncOutcome(kind: .storeFailure, profileKey: key, timestamp: now())
         }
@@ -502,7 +506,11 @@ public actor AmiVoiceDictionarySyncEngine {
             profile.authenticationBlocked = false
             _ = updateProfile(profile)
         }
-        guard let apiKey = await usableAPIKey() else {
+        let availableKey = await usableAPIKey()
+        guard store.automaticSyncEnabled else {
+            return AmiVoiceDictionarySyncOutcome(kind: .disabled, profileKey: key, timestamp: now())
+        }
+        guard let apiKey = availableKey else {
             var updated = profile
             updated.lastResult = .authenticationRequired
             updated.lastErrorClass = .authenticationMissing
@@ -619,7 +627,7 @@ public actor AmiVoiceDictionarySyncEngine {
             profile.lastSyncedFingerprint = nil
             _ = updateProfile(profile)
         }
-        return await performSync(for: key, trigger: .launch, forceUpload: forceUpload)
+        return await performReservedSync(for: key, trigger: .launch, forceUpload: forceUpload)
     }
 
     public static func generatedProfileID(
@@ -684,8 +692,20 @@ public actor AmiVoiceDictionarySyncEngine {
         guard store.automaticSyncEnabled else {
             return AmiVoiceDictionarySyncOutcome(kind: .disabled, profileKey: key, timestamp: now())
         }
-        guard !inFlight.contains(key) else {
+        guard inFlight.insert(key).inserted else {
             return AmiVoiceDictionarySyncOutcome(kind: .alreadyInFlight, profileKey: key, timestamp: now())
+        }
+        defer { inFlight.remove(key) }
+        return await performReservedSync(for: key, trigger: trigger, forceUpload: forceUpload,
+            rollbackSourceSnapshotID: rollbackSourceSnapshotID, allowEmptyOverwrite: allowEmptyOverwrite)
+    }
+
+    private func performReservedSync(
+        for key: AmiVoiceDictionaryProfileKey, trigger: AmiVoiceDictionarySyncTrigger, forceUpload: Bool,
+        rollbackSourceSnapshotID: UUID? = nil, allowEmptyOverwrite: Bool = false
+    ) async -> AmiVoiceDictionarySyncOutcome {
+        guard store.automaticSyncEnabled else {
+            return AmiVoiceDictionarySyncOutcome(kind: .disabled, profileKey: key, timestamp: now())
         }
         guard var profile = ensureProfile(for: key) else {
             return AmiVoiceDictionarySyncOutcome(kind: .storeFailure, profileKey: key, timestamp: now())
@@ -697,7 +717,11 @@ public actor AmiVoiceDictionarySyncEngine {
         if profile.authenticationBlocked {
             return AmiVoiceDictionarySyncOutcome(kind: .authenticationRequired, profileKey: key, timestamp: now())
         }
-        guard let apiKey = await usableAPIKey() else {
+        let availableKey = await usableAPIKey()
+        guard store.automaticSyncEnabled else {
+            return AmiVoiceDictionarySyncOutcome(kind: .disabled, profileKey: key, timestamp: now())
+        }
+        guard let apiKey = availableKey else {
             var updated = profile
             updated.lastResult = .authenticationRequired
             updated.lastErrorClass = .authenticationMissing
@@ -707,8 +731,6 @@ public actor AmiVoiceDictionarySyncEngine {
             return AmiVoiceDictionarySyncOutcome(kind: .authenticationRequired, profileKey: key, timestamp: now())
         }
 
-        inFlight.insert(key)
-        defer { inFlight.remove(key) }
 
         var validationAttempts = 0
         var totalServerQuarantined = 0

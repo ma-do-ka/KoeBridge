@@ -3,6 +3,31 @@ import Testing
 @testable import KoeBridgeCore
 
 struct TranscriptReviewTests {
+    @Test func dottedFilenameSpansPreserveJapaneseStemsAcrossConsumers() {
+        for file in ["設計.最終.txt", "設計.最終.tar.gz", "仕様.最終.TXT", "設計.壱.txt",
+                     "設計.か\u{3099}.txt", ".設計.txt", "v1.2.0", "archive.tar.gz"] {
+            let spans = ProtectedTextSpans(file + "。 後続文")
+            #expect(spans.contents.contains(Data(file.utf8)))
+            #expect(!spans.intersects(NSRange(location: file.utf16.count + 2, length: 1)))
+        }
+        for prefix in ["変更しない ", "Keep these files ", "// ", "対象外です ", "別のURL https://example.org/u/ "] {
+            let literal = "設計.最終.txt"
+            let source = prefix + literal
+            #expect(ProtectedTextSpans(source).contents.contains(Data(literal.utf8)))
+        }
+        #expect(ProtectedTextSpans("設計 最終 ＴＸＴ").contents.isEmpty)
+        #expect(!ProtectedTextSpans("設計.最終").intersects(NSRange(location: 0, length: 2)))
+        let mixed = "https://example.org/資料.txt 設計.最終.txt"
+        #expect(ProtectedTextSpans(mixed).contents.contains(Data("https://example.org/資料.txt".utf8)))
+        let source = "設計。次に.最終.txt"
+        #expect(AgentInstructionFormatting.format(source + " 。次に確認") == source + " 。\n次に確認")
+        #expect(TextContextChecking.check("という。こと.最終.txt").changes == 0)
+        #expect(!TextContextChecking.hasMatchingWords(original: source, candidate: "設計次に.最終.txt"))
+        #expect(JapaneseDictationSpacing.adopt("前 後 設計.最終.txt", enabled: true, protectedTerms: []) == "前後 設計.最終.txt")
+        let run = String(repeating: "稿.", count: 12_000) + "最終.txt"
+        #expect(ProtectedTextSpans(run).contents == [Data(run.utf8)])
+    }
+
     @Test func nestedAndUnclosedQuotations() {
         for (open, close) in [("「", "」"), ("『", "』"), ("“", "”"), ("‘", "’")] {
             let nested = open + "外 " + open + "内" + close + " 残 す。次にという。こと " + close

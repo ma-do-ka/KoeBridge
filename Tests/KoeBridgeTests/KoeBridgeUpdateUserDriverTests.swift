@@ -5,7 +5,34 @@ import Testing
 import KoeBridgeCore
 @testable import KoeBridge
 
+private final class UpdateSizeFixture: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, let size = Int(url.lastPathComponent),
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
+        else { client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(repeating: 65, count: size))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 @MainActor struct KoeBridgeUpdateUserDriverTests {
+    @Test func updateReadAcceptsExactBodyLimitAndRejectsTheNextByte() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [UpdateSizeFixture.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let base = URL(string: "https://fixture.invalid")!
+        let data = try await KoeBridgeUpdateManager.readOfficial(base.appendingPathComponent("262144"), session: session)
+        #expect(data.count == 262_144)
+        await #expect(throws: (any Error).self) {
+            try await KoeBridgeUpdateManager.readOfficial(base.appendingPathComponent("262145"), session: session)
+        }
+    }
+
     private func rawError(domain: String = "SUSparkleErrorDomain", code: Int = 3001) -> NSError {
         NSError(domain: domain, code: code, userInfo: [
             NSLocalizedDescriptionKey: "The update feed is improperly signed and could not be validated.",

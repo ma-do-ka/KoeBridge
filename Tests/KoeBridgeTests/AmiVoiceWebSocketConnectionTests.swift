@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import Security
 import Testing
 import KoeBridgeCore
 @testable import KoeBridgeEngines
@@ -139,6 +140,24 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
         }
         Issue.record(Comment(rawValue: message))
         throw CancellationError()
+    }
+
+    @Test func keyRegistrationQueriesOnlyExistenceAndDistinguishesAccessFailure() {
+        for provider in CredentialProvider.allCases {
+            for (status, expected): (OSStatus, KeychainStore.Registration) in [
+                (errSecSuccess, .registered), (errSecItemNotFound, .missing),
+                (errSecInteractionNotAllowed, .unavailable), (errSecAuthFailed, .unavailable)
+            ] {
+                let registration = KeychainStore.registration(for: provider) { query in
+                    let attributes = query as NSDictionary
+                    #expect(attributes[kSecReturnData] == nil)
+                    #expect(attributes[kSecAttrService] as? String == provider.service)
+                    #expect(attributes[kSecAttrSynchronizable] as? Bool == false)
+                    return status
+                }
+                #expect(registration == expected)
+            }
+        }
     }
 
     @Test func lazyOpenDefersSocketUntilFirstNonEmptyPCM() async throws {

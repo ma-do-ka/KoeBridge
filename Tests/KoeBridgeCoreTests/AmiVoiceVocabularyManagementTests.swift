@@ -118,6 +118,39 @@ struct AmiVoiceVocabularyManagementTests {
         #expect(transport.calls.isEmpty)
     }
 
+    @Test func deleteConflictCommitsNeitherSourceNorServerAndCanRetry() async throws {
+        for all in [false, true] {
+            let suite = "KoeBridge.Deletion." + UUID().uuidString
+            let (defaults, store, transport, _, _, management) = try makeManagement(suite: suite)
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let row = AmiVoiceDictionaryEntry(written: "fixture")
+            let external = AmiVoiceDictionarySyncStore(defaults: defaults)
+            #expect(external.saveEntries([row]))
+            store.automaticSyncEnabled = true
+            let outcome = all
+                ? await management.deleteAll(scope: .localAndServer, currentKey: key)[key]?.kind
+                : await management.deleteEntry(id: row.id, for: key).kind
+            #expect(outcome == .storeFailure && transport.calls.isEmpty)
+            #expect(store.automaticSyncEnabled && store.loadEntries().map(\.id) == [row.id])
+            store.automaticSyncEnabled = false
+            let retried = await management.deleteEntry(id: row.id, for: key)
+            #expect(retried.kind == .disabled && store.loadEntries().isEmpty)
+        }
+    }
+
+    @Test func learnedStoreConflictRestoresDeletedRows() throws {
+        let suite = "KoeBridge.LearnedDeletion." + UUID().uuidString
+        let (defaults, store, _, _, _, _) = try makeManagement(suite: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var learned = SettingsArray<LearnedTerm>("learnedTerms", defaults: defaults)
+        let row = AmiVoiceDictionaryEntry(written: "fixture")
+        #expect(store.saveEntries([row]))
+        defaults.set(Data("[]".utf8), forKey: "learnedTerms")
+        #expect(!store.removeVocabularyEntries([row.id], learnedTerms: &learned))
+        #expect(AmiVoiceDictionarySyncStore(defaults: defaults).loadEntries().map(\.id) == [row.id])
+        #expect(store.removeVocabularyEntries([row.id], learnedTerms: &learned))
+    }
+
     @Test func approveReviewEntryMovesToSyncableAndFiresImmediateSync() async throws {
         let suite = "KoeBridge.AmiVoiceVocabMgmt." + UUID().uuidString
         let (defaults, store, transport, engine, _, management) = try makeManagement(suite: suite)
