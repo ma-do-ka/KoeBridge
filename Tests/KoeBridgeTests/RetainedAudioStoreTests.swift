@@ -124,17 +124,61 @@ import KoeBridgeCore
         let store = RetainedAudioStore(directory: directory)
         store.write(pcm: Data([1, 0]), record: record, history: &history)
         let source = try store.prepareRead(record.id, history: &history)
+        let asset = try #require(history.entries.first?.audioAsset)
+        let bytesUsed = store.bytesUsed
+        let fileCount = store.fileCount
         let moved = root.appendingPathComponent("moved")
         try FileManager.default.moveItem(at: directory, to: moved)
         try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: moved)
         #expect(throws: RetainedAudioStore.ReplayError.retryableRead) { try source.load() }
         store.clear(history: &history)
+        #expect(history.entries.first?.audioAsset == asset)
+        #expect(store.bytesUsed == bytesUsed && store.fileCount == fileCount)
         let original = moved.appendingPathComponent(source.file.lastPathComponent)
         #expect(try PCM16WAV.extractPCM(Data(contentsOf: original)) == Data([1, 0]))
+        try FileManager.default.removeItem(at: directory)
+        try Data([7]).write(to: directory)
+        store.clear(history: &history)
+        #expect(history.entries.first?.audioAsset == asset)
+        #expect(store.bytesUsed == bytesUsed && store.fileCount == fileCount)
+        #expect(try Data(contentsOf: directory) == Data([7]))
         try FileManager.default.removeItem(at: directory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: source.file, withDestinationURL: original)
         #expect(throws: RetainedAudioStore.ReplayError.retryableRead) { try source.load() }
+    }
+
+    @Test func hardLinkedReplayAndClearPreserveAssetAndBothNames() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var history = TranscriptHistoryStore(fileURL: root.appendingPathComponent("history.json"))
+        history.remember("fixture", isPartial: false, delivery: .reviewRequired, engine: "test")
+        let record = try #require(history.entries.first)
+        let store = RetainedAudioStore(directory: root.appendingPathComponent("audio"))
+        let pcm = Data([1, 0])
+        store.write(pcm: pcm, record: record, history: &history)
+        let source = try store.prepareRead(record.id, history: &history)
+        let asset = try #require(history.entries.first?.audioAsset)
+        let bytesUsed = store.bytesUsed
+        let fileCount = store.fileCount
+        let linked = root.appendingPathComponent("linked.wav")
+        try FileManager.default.linkItem(at: source.file, to: linked)
+        #expect(throws: RetainedAudioStore.ReplayError.retryableRead) { try source.load() }
+        #expect(throws: RetainedAudioStore.ReplayError.retryableRead) { try store.read(record.id, history: &history) }
+        let retryable = store.sweep(history: &history, now: asset.expiresAt.addingTimeInterval(1))
+        #expect(retryable.contains(record.id))
+        #expect(history.entries.first?.audioAsset == asset)
+        store.clear(history: &history)
+        #expect(history.entries.first?.audioAsset == asset)
+        #expect(store.bytesUsed == bytesUsed && store.fileCount == fileCount)
+        let wav = try PCM16WAV.encode(pcm)
+        #expect(try Data(contentsOf: source.file) == wav)
+        #expect(try Data(contentsOf: linked) == wav)
+        try FileManager.default.removeItem(at: linked)
+        store.clear(history: &history)
+        #expect(history.entries.first?.audioAsset == nil)
+        #expect(store.bytesUsed == 0 && store.fileCount == 0)
+        #expect(!FileManager.default.fileExists(atPath: source.file.path))
     }
 
     @Test func retryableReplayAndExplicitDeletionScope() throws {

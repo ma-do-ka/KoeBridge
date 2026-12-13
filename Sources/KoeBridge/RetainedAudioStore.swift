@@ -45,7 +45,7 @@ import KoeBridgeCore
             defer { try? handle.close() }
             var info = stat()
             let limit = GeminiRecheckWire.maximumPCMBytes + 44
-            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
                   info.st_size >= 44, info.st_size <= limit else { throw ReplayError.retryableRead }
             var data = Data()
             while let part = try handle.read(upToCount: min(64 * 1024, limit + 1 - data.count)), !part.isEmpty {
@@ -100,6 +100,7 @@ import KoeBridgeCore
                 observedAttributes = observed
                 if case let .success(attrs) = observed,
                    attrs[.type] as? FileAttributeType == .typeRegular,
+                   (attrs[.referenceCount] as? NSNumber)?.intValue == 1,
                    let size = (attrs[.size] as? NSNumber)?.intValue, size == pcm.count + 44 {
                     validatedIDs.insert(record.id)
                     fileCount += 1
@@ -128,13 +129,22 @@ import KoeBridgeCore
         return true
     }
 
-    private func wavFiles() -> [URL] {
+    private func wavFiles() throws -> [URL] {
         let fd = Darwin.open(directory.path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY)
-        guard fd >= 0 else { return [] }
-        guard let stream = fdopendir(fd) else { Darwin.close(fd); return [] }
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard let stream = fdopendir(fd) else {
+            let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            Darwin.close(fd)
+            throw error
+        }
         defer { closedir(stream) }
         var files: [URL] = []
-        while let entry = readdir(stream) {
+        while true {
+            errno = 0
+            guard let entry = readdir(stream) else {
+                guard errno == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                break
+            }
             let name = withUnsafeBytes(of: &entry.pointee.d_name) {
                 String(validatingCString: $0.bindMemory(to: CChar.self).baseAddress!)
             }
@@ -160,7 +170,13 @@ import KoeBridgeCore
         }
         let records = history.entries
         let liveNames = Set(history.referencedAudioIDs.map { $0.uuidString + ".wav" })
-        let files = wavFiles()
+        let files: [URL]
+        do { files = try wavFiles() }
+        catch let error as POSIXError where error.code == .ENOENT { files = [] }
+        catch {
+            DiagnosticLog.record("retained_audio_sweep_held reason=directory_unavailable")
+            return history.referencedAudioIDs
+        }
         for file in files {
             if !liveNames.contains(file.lastPathComponent) { remove(file) }
         }
@@ -180,6 +196,10 @@ import KoeBridgeCore
                 DiagnosticLog.record("retained_audio_stat_retryable")
                 continue
             }
+            guard (attrs[.referenceCount] as? NSNumber)?.intValue == 1 else {
+                retryable.insert(record.id)
+                continue
+            }
             guard let size = (attrs[.size] as? NSNumber)?.intValue, let type = attrs[.type] as? FileAttributeType else {
                 retryable.insert(record.id)
                 continue
@@ -194,7 +214,8 @@ import KoeBridgeCore
                 reason = "保存音声が見つからないか破損しています"
             } else { reason = nil }
             if let reason {
-                remove(file); history.updateAudio(record.id, asset: nil, reason: reason)
+                if remove(file) { history.updateAudio(record.id, asset: nil, reason: reason) }
+                else { retryable.insert(record.id) }
             } else { live.append((record, size)) }
         }
         var total = live.reduce(0) { $0 + $1.1 }
@@ -202,8 +223,10 @@ import KoeBridgeCore
         var index = 0
         while total > capacity && index < oldestFirst.count {
             let (record, size) = oldestFirst[index]
-            remove(url(for: record)); total -= size
-            history.updateAudio(record.id, asset: nil, reason: "保存容量（250 MB）の上限により音声を削除しました")
+            if remove(url(for: record)) {
+                total -= size
+                history.updateAudio(record.id, asset: nil, reason: "保存容量（250 MB）の上限により音声を削除しました")
+            } else { retryable.insert(record.id) }
             index += 1
         }
         refreshCounts(files)
@@ -220,7 +243,7 @@ import KoeBridgeCore
     private func refreshCounts(_ listed: [URL]? = nil) {
         // Count actual files, including any deletion failure, rather than claiming space was freed.
         // Directory URLs can carry cached resource values from before unlink.
-        let files = (listed ?? wavFiles()).map { URL(fileURLWithPath: $0.path) }.filter {
+        let files = (listed ?? (try? wavFiles()) ?? []).map { URL(fileURLWithPath: $0.path) }.filter {
             (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         }
         fileCount = files.count
@@ -230,11 +253,19 @@ import KoeBridgeCore
     func clear(history: inout TranscriptHistoryStore) {
         validUntil = .distantPast
         validatedIDs.removeAll()
-        history.clearAudioReferences(reason: "保存音声を削除しました")
-        for file in wavFiles() {
-            remove(file)
+        let files: [URL]
+        var info = stat()
+        if lstat(directory.path, &info) == 0 {
+            guard info.st_mode & S_IFMT == S_IFDIR else { return }
+            do { files = try wavFiles() } catch { return }
+        } else {
+            guard errno == ENOENT else { return }
+            files = []
         }
-        refreshCounts()
+        var removedAll = true
+        for file in files where !remove(file) { removedAll = false }
+        if removedAll { history.clearAudioReferences(reason: "保存音声を削除しました") }
+        refreshCounts(files)
     }
 
     struct ReplaySource: Sendable {
@@ -266,7 +297,7 @@ import KoeBridgeCore
     func handleReadFailure(_ error: Error, source: ReplaySource, history: inout TranscriptHistoryStore) {
         if case ReplayError.retryableRead = error { return }
         guard history.entries.first(where: { $0.id == source.id })?.audioAsset == source.asset else { return }
-        remove(source.file)
+        guard remove(source.file) else { return }
         history.updateAudio(source.id, asset: nil, reason: "保存音声が見つからないか破損しています")
     }
 
@@ -276,20 +307,28 @@ import KoeBridgeCore
         catch { handleReadFailure(error, source: source, history: &history); throw error }
     }
 
-    private func remove(_ url: URL) {
+    @discardableResult
+    private func remove(_ url: URL) -> Bool {
         do {
-            try Self.withDirectory(directory) { dir in
+            return try Self.withDirectory(directory) { dir in
                 var info = stat()
                 let name = url.lastPathComponent
-                guard fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
-                      info.st_mode & S_IFMT == S_IFREG else { return }
+                guard fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+                    if errno == ENOENT { return true }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
                 if unlinkat(dir, name, 0) != 0 && errno != ENOENT { throw CocoaError(.fileWriteUnknown) }
+                return true
             }
         }
-        catch let error as POSIXError where error.code == .ENOENT {
-            // An already-missing file needs no deletion diagnostic.
+        catch let error as POSIXError where error.code == .ENOENT { return true }
+        catch {
+            DiagnosticLog.record("retained audio deletion failed")
+            return false
         }
-        catch { DiagnosticLog.record("retained audio deletion failed") }
     }
     enum ReplayError: Error, LocalizedError {
         case unavailable, localLimit, retryableRead
