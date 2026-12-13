@@ -51,7 +51,7 @@ import KoeBridgeCore
                                                      isFinal: result.isFinal)
                     }
                     if let error {
-                        EngineDiagnostics.record("apple recognition failed: \(error.localizedDescription)")
+                        EngineDiagnostics.record(DiagnosticLogPolicy.failure("apple recognition failed", error: error))
                         self.state.receiveFailure(UserFacingErrorMessage.message(for: error, operation: "ローカル音声認識"))
                     }
                     if updated { self.onUpdate?(self.state.preview) }

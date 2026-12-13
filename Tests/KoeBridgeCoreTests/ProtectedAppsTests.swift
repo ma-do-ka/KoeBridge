@@ -3,6 +3,16 @@ import Testing
 @testable import KoeBridgeCore
 
 struct ProtectedAppsTests {
+    @Test func builtInVaultAndOrdinaryEditorReceiptClassification() {
+        for (bundle, expected): (String, InsertionReceiptPolicy.FieldNature) in [
+            ("COM.BITWARDEN.DESKTOP", .protected), ("com.example.Editor", .normal)
+        ] {
+            #expect(InsertionReceiptPolicy.fieldNature(role: "AXTextField", subrole: nil,
+                editable: true, hasTextSelection: false, bundleIdentifier: bundle,
+                protectedBundleIdentifiers: []) == expected)
+        }
+    }
+
     @Test func validationNormalizationAndCaseInsensitiveUpsert() throws {
         #expect(ProtectedAppPolicy.validationHint(for: "com.apple.TextEdit") == nil)
         #expect(ProtectedAppPolicy.validationHint(for: "com.example-one.App") == nil)

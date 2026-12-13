@@ -62,7 +62,7 @@ struct SettingsAmiVoicePage: View {
                             .textFieldStyle(.roundedBorder)
                             .settingsControlFocus("amivoice-apikey")
                         HStack(spacing: 10) {
-                            Label(controller.hasAmiVoiceKey ? "キーチェーンに登録済み" : "APIキー未登録",
+                            Label(controller.keyRegistration(.amivoice).label,
                                   systemImage: controller.hasAmiVoiceKey ? "checkmark.circle.fill" : "circle.dashed")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
@@ -73,7 +73,7 @@ struct SettingsAmiVoicePage: View {
                                     apiKeyDraft = ""
                                     apiKeyNotice = "APIキーを保存しました"
                                 } catch {
-                                    DiagnosticLog.record("AmiVoice API key save failed: \(error.localizedDescription)")
+                                    DiagnosticLog.record(DiagnosticLogPolicy.failure("AmiVoice API key save failed", error: error))
                                     let mappedError: Error
                                     if let keyError = error as? KeychainStore.KeyError, case .security(let status) = keyError {
                                         mappedError = NSError(domain: NSOSStatusErrorDomain, code: Int(status))

@@ -75,7 +75,7 @@ import KoeBridgeCore
         sourceStatusMessage = "公式mainのコミットと版番号を確認中…"
         var releaseChecked = false
         do {
-            let data = try await readOfficial(URL(string: "https://api.github.com/repos/ma-do-ka/KoeBridge/releases/latest")!)
+            let data = try await Self.readOfficial(URL(string: "https://api.github.com/repos/ma-do-ka/KoeBridge/releases/latest")!)
             let release = try KoeBridgeUpdatePolicy.decodeLatest(data)
             guard let installed = KoeBridgeReleaseVersion(installedLabel) else {
                 throw UpdateCheckError.unknownInstalledVersion
@@ -92,15 +92,15 @@ import KoeBridgeCore
                 statusMessage = "公開済み正式版は\(release.tag)です。現在の\(installedLabel)はそれより新しいソース版です"
             }
         } catch {
-            DiagnosticLog.record("release check failed: \(error.localizedDescription)")
+            DiagnosticLog.record(DiagnosticLogPolicy.failure("release check failed", error: error))
             statusMessage = (error as? UpdateCheckError)?.errorDescription
                 ?? UserFacingErrorMessage.message(for: error, operation: "正式リリースの確認")
         }
         do {
-            let head = try SourceUpdateTarget.decodeHead(await readOfficial(
+            let head = try SourceUpdateTarget.decodeHead(await Self.readOfficial(
                 URL(string: "https://api.github.com/repos/ma-do-ka/KoeBridge/branches/main")!))
             let infoURL = URL(string: "https://raw.githubusercontent.com/ma-do-ka/KoeBridge/\(head)/scripts/Info.plist")!
-            let candidate = try SourceUpdateTarget.decodeInfoPlist(await readOfficial(infoURL), commit: head)
+            let candidate = try SourceUpdateTarget.decodeInfoPlist(await Self.readOfficial(infoURL), commit: head)
             guard candidate.canBuild(over: installedLabel, build: installedBuild) else {
                 throw UpdateCheckError.sourceDowngrade
             }
@@ -109,7 +109,7 @@ import KoeBridgeCore
             sourceStatusMessage = "公式ソース：\(candidate.label) / Build \(candidate.build)。手動コマンドで\(action)（配布アプリとは別）"
         } catch {
             sourceTarget = nil
-            DiagnosticLog.record("source update check failed: \(error.localizedDescription)")
+            DiagnosticLog.record(DiagnosticLogPolicy.failure("source update check failed", error: error))
             sourceStatusMessage = (error as? UpdateCheckError)?.errorDescription
                 ?? UserFacingErrorMessage.message(for: error, operation: "ソース更新の確認")
         }
@@ -120,12 +120,13 @@ import KoeBridgeCore
         }
     }
 
-    private func readOfficial(_ url: URL) async throws -> Data {
+    nonisolated static func readOfficial(_ url: URL, session: URLSession = .shared) async throws -> Data {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.timeoutInterval = 12
         request.setValue("KoeBridge-Updater", forHTTPHeaderField: "User-Agent")
         if url.host == "api.github.com" { request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept") }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
         guard let http = response as? HTTPURLResponse, http.url == url else {
             throw UpdateCheckError.invalidResponse
         }
@@ -133,7 +134,11 @@ import KoeBridgeCore
             if http.statusCode == 403 || http.statusCode == 429 { throw UpdateCheckError.rateLimited }
             throw UpdateCheckError.http(http.statusCode)
         }
-        guard data.count <= 262_144 else { throw UpdateCheckError.invalidResponse }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 262_144 else { throw UpdateCheckError.invalidResponse }
+            data.append(byte)
+        }
         return data
     }
 

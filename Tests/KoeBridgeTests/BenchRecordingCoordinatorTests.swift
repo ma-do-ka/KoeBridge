@@ -239,6 +239,38 @@ import KoeBridgeCore
         #expect(!FileManager.default.fileExists(atPath: fixture.audioDirectory.appendingPathComponent(item.fileName).path))
     }
 
+    @Test func failedProgressWritePreservesPreviousClipAndRetriesWithoutRecording() async throws {
+        let fixture = Fixture(audio: Data(repeating: 4, count: 6_400))
+        defer { fixture.clean() }
+        let coordinator = fixture.coordinator
+        let item = coordinator.currentItem
+        var seed = coordinator.progressStore
+        _ = try seed.saveRecording(for: item, pcm16LE: Data(repeating: 1, count: 12_800))
+        coordinator.reloadProgress()
+        coordinator.select(item)
+        let file = seed.audioFileURL(for: item)
+        let original = try Data(contentsOf: file)
+        let index = seed.progressFileURL
+        let backup = fixture.root.appendingPathComponent("original-index")
+        try FileManager.default.moveItem(at: index, to: backup)
+        try FileManager.default.createDirectory(at: index, withIntermediateDirectories: false)
+        try Data([1]).write(to: index.appendingPathComponent("block"))
+        coordinator.startRecording()
+        await awaitState(coordinator, .recording)
+        coordinator.stopRecording(autoStopped: false)
+        fixture.capture.finishStop()
+        await awaitState(coordinator, .idle)
+        #expect(coordinator.canRetrySave)
+        #expect(coordinator.progressStore.progress(for: item.clipID)?.duration == 0.4)
+        #expect(try Data(contentsOf: file) == original)
+        try FileManager.default.removeItem(at: index)
+        try FileManager.default.moveItem(at: backup, to: index)
+        coordinator.retrySave()
+        #expect(!coordinator.canRetrySave)
+        #expect(coordinator.progressStore.progress(for: item.clipID)?.duration == 0.2)
+        #expect(try PCM16WAV.extractPCM(Data(contentsOf: file)) == Data(repeating: 4, count: 6_400))
+    }
+
     @Test func shortClipIsSavedWithWarning() async throws {
         let fixture = Fixture(audio: Data(repeating: 1, count: 6_400)) // 0.2 s
         defer { fixture.clean() }

@@ -108,12 +108,15 @@ private final class MeetingAudioCount: @unchecked Sendable {
         finishMeeting()
     }
 
+    private static let transcriptLimitMessage = "会議録が保存上限に達したため、途中までを保存しました"
+
     private func finishMeeting() {
         var text = transcript.text
         if systemFailed { text += (text.isEmpty ? "" : "\n\n") + "システム音声は途中で停止しました" }
         if micFailed { text += (text.isEmpty ? "" : "\n\n") + "マイクが停止したため会議モードを終了しました" }
         if !recognitionProblems.isEmpty { text += "\n\n" + recognitionProblems.joined(separator: "\n") }
-        finish(text, partial: micFailed || systemFailed || !recognitionProblems.isEmpty)
+        if transcript.truncated { text += (text.isEmpty ? "" : "\n\n") + Self.transcriptLimitMessage }
+        finish(text, partial: transcript.truncated || micFailed || systemFailed || !recognitionProblems.isEmpty)
     }
 
     func save(_ text: String, partial: Bool, to history: inout TranscriptHistoryStore) -> UUID? {
@@ -151,7 +154,8 @@ private final class MeetingAudioCount: @unchecked Sendable {
             Task { await self.endCapture(chunk) }
         }
         tasks.forEach { $0.cancel() }
-        let text = snapshot.text
+        var text = snapshot.text
+        if snapshot.truncated { text += (text.isEmpty ? "" : "\n\n") + Self.transcriptLimitMessage }
         finish(text.isEmpty ? "" : text + "\n\n" + reason, partial: true)
     }
     private func finish(_ text: String, partial: Bool) {
@@ -264,6 +268,7 @@ private final class MeetingAudioCount: @unchecked Sendable {
             recognitionProblems.append("\(source.label)：\(problem)（途中結果を保存）")
         }
         transcript.append(source: source, offset: offset, text: text)
+        if transcript.truncated && !stopping { stop() }
     }
 
     private func runChunk(_ chunk: Chunk, source: MeetingTranscript.Source) async throws {

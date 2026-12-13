@@ -155,7 +155,7 @@ import KoeBridgeCore
     }
 
     func showUpdateReleaseNotesFailedToDownloadWithError(_ error: Error) {
-        DiagnosticLog.record("updater release notes failed: \(error.localizedDescription)")
+        DiagnosticLog.record(DiagnosticLogPolicy.failure("updater release notes failed", error: error))
         setStatus(UserFacingErrorMessage.message(for: error, operation: "更新内容の取得"))
     }
 
@@ -173,7 +173,7 @@ import KoeBridgeCore
 
     func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
         clearActions()
-        DiagnosticLog.record("updater UI error: \(error.localizedDescription)")
+        DiagnosticLog.record(DiagnosticLogPolicy.failure("updater UI error", error: error))
         let message = KoeBridgeInAppUpdater.errorMessage(for: error)
         setStatus(message)
         _ = alert("更新を完了できませんでした", body: message, buttons: ["閉じる"], style: .warning)

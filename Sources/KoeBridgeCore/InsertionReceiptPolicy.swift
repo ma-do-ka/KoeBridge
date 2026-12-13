@@ -154,9 +154,7 @@ public enum InsertionReceiptPolicy {
               !ProtectedAppPolicy.normalizedBundleIdentifier(bundleIdentifier).isEmpty else {
             return .unknown
         }
-        if protectedBundleIdentifiers.contains(where: {
-            ProtectedAppPolicy.isSameBundle($0, bundleIdentifier)
-        }) {
+        if ProtectedAppPolicy.isProtected(bundleIdentifier: bundleIdentifier, userProtected: protectedBundleIdentifiers) {
             return .protected
         }
         let hints = ([bundleIdentifier, subrole] + labelHints).compactMap { $0?.lowercased() }

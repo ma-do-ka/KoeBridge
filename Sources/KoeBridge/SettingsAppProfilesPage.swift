@@ -38,12 +38,14 @@ struct SettingsAppProfilesPage: View {
                                                              profiles: controller.appProfiles) {
             if controller.appProfiles[index].bundleIdentifier != bundle {
                 controller.appProfiles[index].bundleIdentifier = bundle
+                guard !controller.appProfilesSaveFailed else { return }
             }
             expandedProfile = controller.appProfiles[index].id
         } else {
             let profile = AppProfile(bundleIdentifier: bundle,
                 displayName: runningApps.first(where: { $0.id == bundle })?.name ?? bundle)
             controller.appProfiles.append(profile)
+            guard !controller.appProfilesSaveFailed else { return }
             expandedProfile = profile.id
         }
         selectedBundle = ""
@@ -59,6 +61,10 @@ struct SettingsAppProfilesPage: View {
                         ForEach(runningApps) { app in Text(app.name).tag(app.id) }
                     }
                     .settingsControlFocus("app-profiles")
+                    if controller.appProfilesSaveFailed {
+                        Text("設定を保存できませんでした。一覧を確認して再試行してください。")
+                            .font(.caption).foregroundStyle(.red)
+                    }
                     if controller.appProfilesStore.state == .corrupt {
                         CorruptSettingsNotice(reset: controller.resetAppProfiles)
                     } else if controller.appProfiles.isEmpty {
@@ -81,7 +87,7 @@ struct SettingsAppProfilesPage: View {
                                 Spacer()
                                 Button(role: .destructive) {
                                     controller.appProfiles.removeAll { $0.id == profile.id }
-                                    if expandedProfile == profile.id { expandedProfile = nil }
+                                    if !controller.appProfilesSaveFailed, expandedProfile == profile.id { expandedProfile = nil }
                                 } label: { Image(systemName: "trash") }
                                 .help("このプロファイルを削除")
                                 .accessibilityLabel("プロファイル「\(profile.displayName)」を削除")

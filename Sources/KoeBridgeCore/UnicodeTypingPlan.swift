@@ -1,6 +1,7 @@
 import Foundation
 
-/// Clipboard-free Unicode key events must never split a grapheme cluster.
+/// Clipboard-free key events keep graphemes together when they fit. Oversized
+/// graphemes break only between scalars, even when a single scalar exceeds the limit.
 public enum UnicodeTypingPlan {
     /// Literal newlines and tabs can submit a chat message or change focus.
     /// Automatic typing uses spaces; the history retains the original text.

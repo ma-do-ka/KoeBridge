@@ -95,7 +95,7 @@ struct SettingsView: View {
                     try DiagnosticLog.deleteExistingFiles()
                     logNotice = "動作記録を削除しました"
                 } catch {
-                    DiagnosticLog.record("diagnostic log deletion failed: \(error.localizedDescription)")
+                    DiagnosticLog.record(DiagnosticLogPolicy.failure("diagnostic log deletion failed", error: error))
                     logNotice = UserFacingErrorMessage.message(for: error, operation: "動作記録の削除")
                 }
             }
@@ -123,7 +123,7 @@ struct SettingsView: View {
                     apiKeyDraft = ""
                     apiKeyNotice = "APIキーを削除しました"
                 } catch {
-                    DiagnosticLog.record("API key deletion failed: \(error.localizedDescription)")
+                    DiagnosticLog.record(DiagnosticLogPolicy.failure("API key deletion failed", error: error))
                     let mappedError: Error
                     if let keyError = error as? KeychainStore.KeyError, case .security(let status) = keyError {
                         mappedError = NSError(domain: NSOSStatusErrorDomain, code: Int(status))
@@ -142,7 +142,7 @@ struct SettingsView: View {
                     amiVoiceKeyDraft = ""
                     amiVoiceKeyNotice = "APIキーを削除しました"
                 } catch {
-                    DiagnosticLog.record("AmiVoice API key deletion failed: \(error.localizedDescription)")
+                    DiagnosticLog.record(DiagnosticLogPolicy.failure("AmiVoice API key deletion failed", error: error))
                     let mappedError: Error
                     if let keyError = error as? KeychainStore.KeyError, case .security(let status) = keyError {
                         mappedError = NSError(domain: NSOSStatusErrorDomain, code: Int(status))

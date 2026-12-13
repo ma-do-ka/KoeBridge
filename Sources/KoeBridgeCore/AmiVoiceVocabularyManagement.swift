@@ -679,22 +679,17 @@ public final class AmiVoiceVocabularyManagement: @unchecked Sendable {
         return true
     }
 
-    /// Per-entry delete. B-1 exposes no dedicated row-removal op, so the
-    /// closest exposed path is used: the learned term is removed first (so the
-    /// B-2 reconcile cannot recreate the row), the row is dropped through the
-    /// store's public `saveEntries`, and the removal is pushed via B-1's
-    /// immediate user-action sync — or the empty-allowed send when this was
-    /// the last participating word (`resyncAfterMonitoredQuarantine` is the
-    /// exposed "clear the server set now" path).
+    /// Commit both local sources before asking the engine to replace the server set.
     public func deleteEntry(
         id: UUID,
         for key: AmiVoiceDictionaryProfileKey,
-        removeLearnedTerms: @MainActor @Sendable (Set<UUID>) -> Void = { _ in }
+        commitLocalDeletion: (@MainActor @Sendable (Set<UUID>?) -> Bool)? = nil
     ) async -> AmiVoiceDictionarySyncOutcome {
-        await removeLearnedTerms([id])
-        var rows = store.loadEntries()
-        rows.removeAll { $0.id == id }
-        _ = store.saveEntries(rows)
+        let saved: Bool
+        if let commitLocalDeletion { saved = await commitLocalDeletion([id]) }
+        else { saved = store.removeVocabularyEntries([id]) }
+        guard saved else { return .init(kind: .storeFailure, profileKey: key, timestamp: now()) }
+        let rows = store.loadEntries()
         let remainingParticipates = rows.contains {
             $0.engineState(for: key)?.state.participatesInSnapshot == true
         }
@@ -713,10 +708,16 @@ public final class AmiVoiceVocabularyManagement: @unchecked Sendable {
     @discardableResult
     public func deleteAll(
         scope: AmiVoiceVocabularyDeleteAllScope,
-        currentKey: AmiVoiceDictionaryProfileKey
+        currentKey: AmiVoiceDictionaryProfileKey,
+        commitLocalDeletion: (@MainActor @Sendable (Set<UUID>?) -> Bool)? = nil
     ) async -> [AmiVoiceDictionaryProfileKey: AmiVoiceDictionarySyncOutcome] {
         if scope == .localAndServer {
-            _ = store.saveEntries([])
+            let saved: Bool
+            if let commitLocalDeletion { saved = await commitLocalDeletion(nil) }
+            else { saved = store.removeVocabularyEntries(nil) }
+            guard saved else {
+                return [currentKey: .init(kind: .storeFailure, profileKey: currentKey, timestamp: now())]
+            }
         }
         var keys = Set(store.loadProfiles().map(\.key))
         keys.insert(currentKey)
@@ -724,7 +725,9 @@ public final class AmiVoiceVocabularyManagement: @unchecked Sendable {
         for key in keys {
             outcomes[key] = await engine.deleteAllServerWords(for: key)
         }
-        await engine.setAutomaticSyncEnabled(false)
+        if outcomes.values.allSatisfy({ $0.kind == .success || $0.kind == .disabled }) {
+            await engine.setAutomaticSyncEnabled(false)
+        }
         return outcomes
     }
 

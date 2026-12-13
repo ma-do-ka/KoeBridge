@@ -124,6 +124,60 @@ struct AmiVoiceDictionarySyncMonitoringTests {
         return id
     }
 
+    @Test func credentialWaitReservesTheProfileAndOptOutPreventsTransmission() async throws {
+        for launch in [false, true] {
+            let f = try makeMonitoringFixture()
+            defer { f.cleanup() }
+            f.store.automaticSyncEnabled = true
+            let entered = LockedFlag()
+            let gate = MonitoringAsyncGate()
+            let engine = AmiVoiceDictionarySyncEngine(store: f.store, transport: f.transport, apiKeyProvider: {
+                entered.set()
+                await gate.wait()
+                return "fixture"
+            })
+            let key = f.key
+            let first = Task {
+                if launch { return await engine.performLaunchConsistencyPass(for: key) }
+                return await engine.syncNow(for: key)
+            }
+            for _ in 0..<1000 where !entered.isSet { try await Task.sleep(for: .milliseconds(1)) }
+            #expect(entered.isSet)
+            let reserved = await engine.isSyncInFlight(for: key)
+            #expect(reserved)
+            if reserved {
+                #expect(await engine.performLaunchConsistencyPass(for: key).kind == .alreadyInFlight)
+                #expect(await engine.syncNow(for: key).kind == .alreadyInFlight)
+            }
+            await engine.setAutomaticSyncEnabled(false)
+            gate.open()
+            #expect(await first.value.kind == .disabled)
+            #expect(f.transport.calls.isEmpty)
+            #expect(await engine.isSyncInFlight(for: key) == false)
+        }
+    }
+
+    @Test func resetAndObserveRetryConflictsWithoutErasingAnotherWriter() async throws {
+        let f = try makeMonitoringFixture()
+        defer { f.cleanup() }
+        let otherID = UUID()
+        let resetID = UUID()
+        let other = AmiVoiceDictionarySyncStore(defaults: f.defaults)
+        #expect(other.saveMonitoringRecords([.init(entryID: otherID, profileKey: f.key)]))
+        let observedID = UUID()
+        #expect(other.saveObservedCorrections([.init(termID: observedID, createdAt: f.clock.now,
+            pairFingerprint: "fixture", lastObservedAt: f.clock.now)]))
+        await f.monitor.resetCorrectionTracking(entryID: resetID, for: f.key)
+        #expect(await f.monitor.monitoringRecord(entryID: resetID, for: f.key)?.lastManualEditAt != nil)
+        let term = LearnedTerm(term: "one", originalFragment: "two", sourceRecordID: UUID())
+        _ = await f.monitor.observe(learnedTerms: [term], for: f.key)
+        _ = await f.monitor.observe(learnedTerms: [term], for: f.key)
+        let reloaded = AmiVoiceDictionarySyncStore(defaults: f.defaults)
+        #expect(Set(reloaded.loadMonitoringRecords().map(\.entryID)) == Set([resetID, otherID]))
+        #expect(Set(reloaded.loadObservedCorrections().map(\.termID)) == Set([term.id, observedID]))
+        #expect(f.transport.calls.isEmpty)
+    }
+
     @Test func reCorrectionBelowThresholdKeepsEntrySynced() async throws {
         let fixture = try makeMonitoringFixture(start: t0)
         defer { fixture.cleanup() }

@@ -317,7 +317,6 @@ public struct BenchRecordingProgressStore: Equatable, Sendable {
         let manager = FileManager.default
         try manager.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
         let fileURL = audioFileURL(for: item)
-        try wav.write(to: fileURL, options: .atomic)
 
         let duration = Double(pcm16LE.count) / Double(Self.pcmBytesPerSecond)
         let entry = ItemProgress(
@@ -327,18 +326,41 @@ public struct BenchRecordingProgressStore: Equatable, Sendable {
             fileName: item.fileName,
             recordedAt: recordedAt
         )
-        entries[item.clipID] = entry
-        try persist()
+        var updated = entries
+        updated[item.clipID] = entry
+        // Keep the previous clip until its replacement and the progress index
+        // have both committed. On a first recording there is no file to restore.
+        let backup = audioDirectory.appendingPathComponent(".clip-" + item.clipID + "-" + UUID().uuidString)
+        let replacing = manager.fileExists(atPath: fileURL.path)
+        if replacing { try manager.copyItem(at: fileURL, to: backup) }
+        do {
+            try wav.write(to: fileURL, options: .atomic)
+        } catch {
+            if replacing { try manager.removeItem(at: backup) }
+            throw error
+        }
+        do {
+            try persist(updated)
+        } catch {
+            if replacing {
+                _ = try manager.replaceItemAt(fileURL, withItemAt: backup)
+            } else {
+                try manager.removeItem(at: fileURL)
+            }
+            throw error
+        }
+        entries = updated
+        if replacing { try? manager.removeItem(at: backup) }
         return entry
     }
 
-    private func persist() throws {
+    private func persist(_ updated: [String: ItemProgress]) throws {
         let manager = FileManager.default
         try manager.createDirectory(at: progressFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(ProgressDocument(schemaVersion: 1, items: entries))
+        let data = try encoder.encode(ProgressDocument(schemaVersion: 1, items: updated))
         try data.write(to: progressFileURL, options: .atomic)
     }
 }

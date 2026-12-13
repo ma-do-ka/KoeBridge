@@ -27,11 +27,16 @@ struct SettingsSnippetsPage: View {
                 Button {
                     let rule = SnippetRule(trigger: "", template: "")
                     controller.snippets.append(rule)
+                    guard !controller.snippetsSaveFailed else { return }
                     editedRule = rule.id
                     DispatchQueue.main.async { focusedTrigger = rule.id }
                 } label: { Label("スニペットを追加", systemImage: "plus") }
                 .settingsControlFocus("snippets")
                 .disabled(controller.snippetsStore.state == .corrupt)
+                if controller.snippetsSaveFailed {
+                    Text("設定を保存できませんでした。一覧を確認して再試行してください。")
+                        .font(.caption).foregroundStyle(.red)
+                }
                 if controller.snippetsStore.state == .corrupt {
                     CorruptSettingsNotice(reset: controller.resetSnippets)
                 } else if controller.snippets.isEmpty {
@@ -52,7 +57,7 @@ struct SettingsSnippetsPage: View {
                                 .accessibilityLabel("スニペット「\(rule.trigger)」を下へ移動")
                             Button(role: .destructive) {
                                 controller.snippets.removeAll { $0.id == rule.id }
-                                if editedRule == rule.id { editedRule = controller.snippets.first?.id }
+                                if !controller.snippetsSaveFailed, editedRule == rule.id { editedRule = controller.snippets.first?.id }
                             } label: { Image(systemName: "trash") }
                             .help("このスニペットを削除")
                             .accessibilityLabel("スニペット「\(rule.trigger)」を削除")

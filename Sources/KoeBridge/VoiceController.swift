@@ -234,7 +234,7 @@ import KoeBridgeEngines
             }
             steps = preset.steps
         } else { steps = [] }
-        guard let (target, selected) = InsertionTarget.captureExternalSelection() else {
+        guard let (target, selected) = InsertionTarget.captureExternalSelection(protectedBundleIdentifiers: protectedBundleIdentifiers) else {
             status = translating ? "翻訳するテキストを選択してください" : "変換するテキストを選択してください"
             return
         }
@@ -293,7 +293,8 @@ import KoeBridgeEngines
                     self.textOperationStep = step
                     guard self.textOperationID == id, !Task.isCancelled else { return }
                     let remaining = deadline - ProcessInfo.processInfo.systemUptime
-                    guard remaining > 0, working.count <= ContextTextPolicy.maximumCharacters,
+                    guard target.permitsExternalSource(self.protectedBundleIdentifiers),
+                          remaining > 0, working.count <= ContextTextPolicy.maximumCharacters,
                           TransformPreset.validStep(instruction) else { throw GeminiRecheckWire.RecheckError.invalidResponse }
                     self.status = "変換中 \(step)/\(steps.count)"
                     let output = try await GeminiTextTransformer.transform(selectedText: working, instruction: instruction,
@@ -347,6 +348,12 @@ import KoeBridgeEngines
         status = verified ? "選択テキストの変換を反映しました" : (copied ? "変換結果をクリップボードにコピーしました。入力先を確認してください。" : "変換結果をコピーできませんでした。入力先と権限を確認してください。")
     }
 
+    private func contextForRecheck(_ captured: CapturedContext?) -> CapturedContext? {
+        guard recheckContextEnabled else { return nil }
+        return captured?.forRecheck(registry: protectedBundleIdentifiers, app: contextAppEnabled,
+            selection: contextSelectionEnabled, surrounding: contextSurroundingEnabled)
+    }
+
     func transformInstructionEnded() {
         guard active?.transformSelection != nil else { return }
         shortcutPressEnded()
@@ -360,7 +367,7 @@ import KoeBridgeEngines
         cancelTextOperation()
         if active?.transformSelection != nil { toggle(); return }
         guard active == nil else { return }
-        guard let (target, selected) = InsertionTarget.captureExternalSelection() else {
+        guard let (target, selected) = InsertionTarget.captureExternalSelection(protectedBundleIdentifiers: protectedBundleIdentifiers) else {
             status = "変換するテキストを選択してください"
             return
         }
@@ -371,18 +378,26 @@ import KoeBridgeEngines
         guard KeychainStore.loadForUse() != nil else { status = AppError.noKey.localizedDescription; return }
         beginRecording(transformTarget: target, selection: selected)
     }
-    @Published private(set) var appProfilesStore = SettingsArray<AppProfile>("appProfiles")
+    @Published private(set) var appProfilesStore: SettingsArray<AppProfile>
+    @Published private(set) var appProfilesSaveFailed = false
     var appProfiles: [AppProfile] {
         get { appProfilesStore.rows }
-        set { appProfilesStore.save(newValue) }
+        set { appProfilesSaveFailed = !appProfilesStore.save(newValue) }
     }
-    func resetAppProfiles() { appProfilesStore.resetCorruptValue() }
-    @Published private(set) var protectedAppsStore = SettingsArray<ProtectedApp>("protectedApps")
+    func resetAppProfiles() {
+        appProfilesStore.resetCorruptValue()
+        appProfilesSaveFailed = appProfilesStore.state == .corrupt
+    }
+    @Published private(set) var protectedAppsStore: SettingsArray<ProtectedApp>
+    @Published private(set) var protectedAppsSaveFailed = false
     var protectedApps: [ProtectedApp] {
         get { protectedAppsStore.rows }
-        set { protectedAppsStore.save(newValue) }
+        set { protectedAppsSaveFailed = !protectedAppsStore.save(newValue) }
     }
-    func resetProtectedApps() { protectedAppsStore.resetCorruptValue() }
+    func resetProtectedApps() {
+        protectedAppsStore.resetCorruptValue()
+        protectedAppsSaveFailed = protectedAppsStore.state == .corrupt
+    }
     private var protectedBundleIdentifiers: Set<String>? {
         ProtectedAppPolicy.bundleIdentifiers(in: protectedAppsStore)
     }
@@ -449,8 +464,11 @@ import KoeBridgeEngines
         guard KeychainStore.loadForUse() != nil else { status = AppError.noKey.localizedDescription; return }
         var selectedTarget: InsertionTarget?
         let admitted = postingGate.withSelectionWrite {
-            guard let current = InsertionTarget.capture(protectedBundleIdentifiers: protectedBundleIdentifiers).target,
-                  current.sameField(as: anchor.target), current.textSnapshot == anchor.after else { return }
+            guard anchor.target.permitsExternalSource(protectedBundleIdentifiers, needsText: false),
+                  let current = InsertionTarget.capture(includeBaseline: false, protectedBundleIdentifiers: protectedBundleIdentifiers).target,
+                  current.sameField(as: anchor.target),
+                  current.permitsExternalSource(protectedBundleIdentifiers, needsText: false),
+                  current.observedSnapshot(timeout: 0.04)?.snapshot == anchor.after else { return }
             selectedTarget = current.selectDeliveredSpan(before: anchor.before, after: anchor.after, submitted: anchor.submittedText)
         }
         guard admitted else { status = DictationDelivery.postingBusyDetail; return }
@@ -461,12 +479,16 @@ import KoeBridgeEngines
         beginRecording(transformTarget: target, selection: anchor.submittedText, fixingLastInput: true)
     }
 
-    @Published private(set) var snippetsStore = SettingsArray<SnippetRule>("snippets")
+    @Published private(set) var snippetsStore: SettingsArray<SnippetRule>
+    @Published private(set) var snippetsSaveFailed = false
     var snippets: [SnippetRule] {
         get { snippetsStore.rows }
-        set { snippetsStore.save(newValue) }
+        set { snippetsSaveFailed = !snippetsStore.save(newValue) }
     }
-    func resetSnippets() { snippetsStore.resetCorruptValue() }
+    func resetSnippets() {
+        snippetsStore.resetCorruptValue()
+        snippetsSaveFailed = snippetsStore.state == .corrupt
+    }
     @Published var shortcutActivationMode: ShortcutActivationMode {
         didSet {
             UserDefaults.standard.set(shortcutActivationMode.rawValue, forKey: "shortcutActivationMode")
@@ -665,6 +687,10 @@ import KoeBridgeEngines
         }
         if historyStore.loadOutcome == .failed {
             retentionStatus = "履歴の参照を読み込めないため、保存音声の自動整理を保留しています。"
+            return
+        }
+        if !retainedAudio.countsKnown {
+            retentionStatus = "保存音声の容量・ファイル数は不明です。保存先を確認できるまで自動整理を保留しています。"
             return
         }
         retentionStatus = "\(retainedAudio.bytesUsed) / 250,000,000 bytes・\(retainedAudio.fileCount)ファイル・7日間"
@@ -901,18 +927,23 @@ import KoeBridgeEngines
     /// Per-entry delete: the learned term backing the entry goes through the
     /// normal setter so the vocabulary UI, the B-2 reconcile and the monitor
     /// observe the same removal before the dictionary row is dropped.
-    func removeAmiVoiceLearnedTerms(ids: Set<UUID>) {
-        let remaining = learnedTermsStore.rows.filter { !ids.contains($0.id) }
-        guard remaining.count != learnedTermsStore.rows.count else { return }
-        learnedTerms = remaining
+    func commitVocabularyDeletion(_ ids: Set<UUID>?) -> Bool {
+        let before = learnedTermsStore.rows
+        guard amiVoiceDictionaryStore.removeVocabularyEntries(ids, learnedTerms: &learnedTermsStore) else {
+            DiagnosticLog.record("dictionary deletion local save failed")
+            return false
+        }
+        if before.count != learnedTermsStore.rows.count {
+            refreshVocabularyDictionaryCandidates()
+            scheduleWarmGemini()
+            scheduleLearnedTermsObservation(learnedTermsStore.rows)
+        }
+        return true
     }
 
     func deleteAmiVoiceDictionaryEntry(_ id: UUID) async -> AmiVoiceDictionarySyncOutcome {
-        await amiVoiceVocabularyManagement.deleteEntry(
-            id: id,
-            for: currentAmiVoiceDictionaryProfileKey,
-            removeLearnedTerms: { ids in self.removeAmiVoiceLearnedTerms(ids: ids) }
-        )
+        await amiVoiceVocabularyManagement.deleteEntry(id: id, for: currentAmiVoiceDictionaryProfileKey,
+            commitLocalDeletion: { self.commitVocabularyDeletion($0) })
     }
 
     /// Replays the learned-term store through the B-2 candidate pipeline and
@@ -983,7 +1014,11 @@ import KoeBridgeEngines
         return AmiVoiceWebSocketConnection(apiKey: apiKey, engine: engine, vocabulary: vocabulary, profileId: profileID)
     }
 
-    init(preparation: PreparationEnvironment? = nil, storageDirectory: URL? = nil) {
+    init(preparation: PreparationEnvironment? = nil, storageDirectory: URL? = nil,
+         settingsDefaults: UserDefaults = .standard) {
+        appProfilesStore = SettingsArray("appProfiles", defaults: settingsDefaults)
+        protectedAppsStore = SettingsArray("protectedApps", defaults: settingsDefaults)
+        snippetsStore = SettingsArray("snippets", defaults: settingsDefaults)
         self.preparation = preparation ?? PreparationEnvironment()
         let dictionaryStore = AmiVoiceDictionarySyncStore()
         amiVoiceDictionaryStore = dictionaryStore
@@ -994,7 +1029,8 @@ import KoeBridgeEngines
         )
         amiVoiceDictionarySyncMonitor = AmiVoiceDictionarySyncMonitor(
             store: dictionaryStore,
-            engine: amiVoiceDictionarySyncEngine
+            engine: amiVoiceDictionarySyncEngine,
+            onSaveFailure: { Task { @MainActor in DiagnosticLog.record("dictionary monitoring save pending") } }
         )
         amiVoiceVocabularyManagement = AmiVoiceVocabularyManagement(
             store: dictionaryStore,
@@ -1105,40 +1141,26 @@ import KoeBridgeEngines
         }
     }
 
-    private var cachedKeyRegistration: Bool?
-    private var cachedAmiVoiceKeyRegistration: Bool?
-    var hasKey: Bool {
+    private var cachedRegistrations: [CredentialProvider: KeychainStore.Registration] = [:]
+    func keyRegistration(_ provider: CredentialProvider) -> KeychainStore.Registration {
+        if let cached = cachedRegistrations[provider], cached != .unavailable { return cached }
         if let keyRegistered = preparation.keyRegistered {
-            if let cachedKeyRegistration { return cachedKeyRegistration }
-            let registered = keyRegistered(.gemini)
-            cachedKeyRegistration = registered
-            return registered
+            let result: KeychainStore.Registration = keyRegistered(provider) ? .registered : .missing
+            cachedRegistrations[provider] = result
+            return result
         }
-        guard KeychainStore.observingChanges else { return KeychainStore.load(provider: .gemini) != nil }
-        if let cachedKeyRegistration { return cachedKeyRegistration }
-        let registered = KeychainStore.load(provider: .gemini) != nil
-        cachedKeyRegistration = registered
-        return registered
+        let observing = KeychainStore.observingChanges
+        let result = KeychainStore.registration(for: provider)
+        if observing { cachedRegistrations[provider] = result }
+        return result
     }
 
-    var hasAmiVoiceKey: Bool {
-        if let keyRegistered = preparation.keyRegistered {
-            if let cachedAmiVoiceKeyRegistration { return cachedAmiVoiceKeyRegistration }
-            let registered = keyRegistered(.amivoice)
-            cachedAmiVoiceKeyRegistration = registered
-            return registered
-        }
-        guard KeychainStore.observingChanges else { return KeychainStore.load(provider: .amivoice) != nil }
-        if let cachedAmiVoiceKeyRegistration { return cachedAmiVoiceKeyRegistration }
-        let registered = KeychainStore.load(provider: .amivoice) != nil
-        cachedAmiVoiceKeyRegistration = registered
-        return registered
-    }
+    var hasKey: Bool { keyRegistration(.gemini) == .registered }
+    var hasAmiVoiceKey: Bool { keyRegistration(.amivoice) == .registered }
 
     func invalidateKeyRegistration() {
-        guard cachedKeyRegistration != nil || cachedAmiVoiceKeyRegistration != nil else { return }
-        cachedKeyRegistration = nil
-        cachedAmiVoiceKeyRegistration = nil
+        guard !cachedRegistrations.isEmpty else { return }
+        cachedRegistrations.removeAll()
         objectWillChange.send()
     }
     private func recordMicrophoneNotice(
@@ -1328,7 +1350,7 @@ import KoeBridgeEngines
         let focusStartedAt = ProcessInfo.processInfo.systemUptime
         let targetResult = transformTarget.map { (target: Optional($0), reason: "ok") }
             ?? preparation.captureTarget?(take.inputDiagnostics)
-            ?? InsertionTarget.capture(diagnostics: take.inputDiagnostics,
+            ?? InsertionTarget.capture(diagnostics: take.inputDiagnostics, includeBaseline: false,
                                        protectedBundleIdentifiers: protectedBundleIdentifiers) // BEFORE the overlay is shown
         take.target = targetResult.target?.removingTextSnapshotUnlessNormal()
         take.targetCaptureReason = targetResult.reason
@@ -1500,7 +1522,7 @@ import KoeBridgeEngines
         } catch {
             if active === take, !take.finished {
                 let recoveryMessage = recoveryDisposition.message
-                DiagnosticLog.record("microphone start failed: \(recoveryMessage ?? error.localizedDescription)")
+                DiagnosticLog.record(DiagnosticLogPolicy.failure("microphone start failed", error: error))
                 recordMicrophoneNotice(MicrophoneNoticeBinding.state(for: error, disposition: recoveryDisposition),
                     timing: .finalFailure)
                 resolve(take, text: nil, reason: Self.microphoneStartFailureMessage(error, disposition: recoveryDisposition))
@@ -1955,7 +1977,7 @@ import KoeBridgeEngines
                         originalText: original, engine: take.successfulEngine, options: take.options,
                         stoppedAt: take.stoppingAt, audio: take.audioBackup,
                         vocabulary: take.vocabulary, style: take.style, japaneseHint: take.japaneseHint,
-                        context: take.capturedContext)
+                        context: { [weak self, weak take] in self?.contextForRecheck(take?.capturedContext) })
                     take.reviewSession = review
                     let output = await review.run { [weak self, weak take] in
                         guard let self, let take, !take.finished else { return }
@@ -1982,7 +2004,7 @@ import KoeBridgeEngines
                 originalText: original, engine: take.successfulEngine, options: take.options,
                 stoppedAt: take.stoppingAt, audio: take.audioBackup,
                 vocabulary: take.vocabulary, style: take.style, japaneseHint: take.japaneseHint,
-                context: take.capturedContext)
+                context: { [weak self, weak take] in self?.contextForRecheck(take?.capturedContext) })
             take.reviewSession = review
             let output = await review.run { [weak self, weak take] in
                 guard let self, let take, !take.finished else { return }
@@ -2431,6 +2453,8 @@ import KoeBridgeEngines
                 overlayFeedback = .transforming
                 status = "選択テキストを変換中…"
             }
+            guard take.target?.permitsExternalSource(protectedBundleIdentifiers, needsText: !take.isFixLastInput) == true
+            else { throw GeminiRecheckWire.RecheckError.invalidResponse }
             let output = try await GeminiTextTransformer.transform(selectedText: selected, instruction: instruction, apiKey: key, preserveFullSelection: take.isFixLastInput)
             if let usage = output.usage {
                 DiagnosticLog.record("gemini transform usage; promptTokens=\(usage.promptTokens.map(String.init) ?? "unknown") responseTokens=\(usage.responseTokens.map(String.init) ?? "unknown") totalTokens=\(usage.totalTokens)")
@@ -2741,8 +2765,8 @@ import KoeBridgeEngines
         case noKey, noAmiVoiceKey, connectionLost, audioDropped, localRecoveryBusy, localRecoveryTooLong
         var errorDescription: String? {
             switch self {
-            case .noKey: return "Gemini APIキーが未登録です。設定画面でキーチェーンへ保存してください"
-            case .noAmiVoiceKey: return "AmiVoice APIキーが未登録です。設定画面でキーチェーンへ保存してください"
+            case .noKey: return "Gemini APIキーを読み込めません。キーチェーンのロックと登録状態を確認してください"
+            case .noAmiVoiceKey: return "AmiVoice APIキーを読み込めません。キーチェーンのロックと登録状態を確認してください"
             case .connectionLost: return "音声認識エンジンが終了しました"
             case .audioDropped: return "音声チャンクが欠落したため認識結果を破棄しました"
             case .localRecoveryBusy: return "別の録音のローカル復旧処理が実行中です。多重起動を避けるため認識を中止しました"

@@ -264,9 +264,15 @@ struct AmiVoiceDeleteAllSheet: View {
                     Task {
                         let enabled = controller.amiVoiceDictionarySyncEnabled
                         let before = summary.totalCount
-                        _ = await controller.amiVoiceVocabularyManagement.deleteAll(scope: effectiveScope, currentKey: key)
+                        let outcomes = await controller.amiVoiceVocabularyManagement.deleteAll(scope: effectiveScope, currentKey: key,
+                            commitLocalDeletion: { controller.commitVocabularyDeletion($0) })
                         await MainActor.run {
                             running = false
+                            guard outcomes.values.allSatisfy({ $0.kind == (enabled ? .success : .disabled) }) else {
+                                onDone("削除を完了できませんでした。辞書の状態を確認して再試行してください。")
+                                dismiss()
+                                return
+                            }
                             onDone(enabled ? copy.deleteAllToast
                                     : (effectiveScope == .localAndServer ? copy.deleteAllOutcomeLocalOnly(before) : copy.deleteAllOutcomeLocalOnly(0)))
                             dismiss()
@@ -514,11 +520,13 @@ struct AmiVoiceVocabularyManagementSheet: View {
                 message: Text(copy.deleteConfirmBody),
                 primaryButton: .destructive(Text(copy.deleteConfirmButton)) {
                     Task {
-                        _ = await controller.deleteAmiVoiceDictionaryEntry(row.entry.id)
+                        let outcome = await controller.deleteAmiVoiceDictionaryEntry(row.entry.id)
                         await MainActor.run {
-                            toastMessage = controller.amiVoiceDictionarySyncEnabled
-                                ? copy.deleteToast(surface: row.entry.written)
-                                : copy.deleteToastSyncOff(surface: row.entry.written)
+                            switch outcome.kind {
+                            case .success: toastMessage = copy.deleteToast(surface: row.entry.written)
+                            case .disabled: toastMessage = copy.deleteToastSyncOff(surface: row.entry.written)
+                            default: toastMessage = "削除を完了できませんでした。辞書の状態を確認して再試行してください。"
+                            }
                         }
                     }
                 },
@@ -588,7 +596,8 @@ struct AmiVoiceVocabularyManagementSheet: View {
 
     @ViewBuilder private func guidanceBar(syncEnabled: Bool) -> some View {
         if !controller.hasAmiVoiceKey {
-            guidanceRow(copy.engineBarAuthMissing, action: copy.engineBarAuthAction) {
+            guidanceRow(controller.keyRegistration(.amivoice) == .unavailable
+                ? KeychainStore.Registration.unavailable.label : copy.engineBarAuthMissing, action: copy.engineBarAuthAction) {
                 onOpenApiKey()
                 dismiss()
             }

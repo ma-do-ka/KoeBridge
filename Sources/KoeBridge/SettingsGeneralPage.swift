@@ -126,11 +126,11 @@ struct SettingsGeneralPage: View {
                     Label("マイクの許可が必要です", systemImage: "exclamationmark.circle.fill")
                         .foregroundStyle(.orange)
                 } else if controller.requestedMode == .gemini && !controller.hasKey {
-                    Label("Gemini APIキーが未登録です。Apple認識への切替が必要な場合があります。",
+                    Label("Gemini APIキーを確認してください。Apple認識への切替が必要な場合があります。",
                           systemImage: "exclamationmark.circle.fill")
                         .foregroundStyle(.orange)
                 } else if controller.requestedMode == .amivoice && !controller.hasAmiVoiceKey {
-                    Label("AmiVoice APIキーが未登録です。Apple認識への切替が必要な場合があります。",
+                    Label("AmiVoice APIキーを確認してください。Apple認識への切替が必要な場合があります。",
                           systemImage: "exclamationmark.circle.fill")
                         .foregroundStyle(.orange)
                 } else if #unavailable(macOS 26), controller.requestedMode == .local &&
@@ -164,13 +164,13 @@ struct SettingsGeneralPage: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if controller.requestedMode == .gemini {
                         HStack {
-                            Label(controller.hasKey ? "Geminiキー登録済み" : "Geminiキー未登録", systemImage: "key")
+                            Label("Gemini：" + controller.keyRegistration(.gemini).label, systemImage: "key")
                                 .font(.caption).foregroundStyle(.secondary)
                             Button("APIキー設定") { navigate(.gemini) }.settingsControlFocus("general")
                         }
                     } else if controller.requestedMode == .amivoice {
                         HStack {
-                            Label(controller.hasAmiVoiceKey ? "AmiVoiceキー登録済み" : "AmiVoiceキー未登録", systemImage: "key")
+                            Label("AmiVoice：" + controller.keyRegistration(.amivoice).label, systemImage: "key")
                                 .font(.caption).foregroundStyle(.secondary)
                             Button("AmiVoice設定") { navigate(.amivoice) }.settingsControlFocus("general")
                         }

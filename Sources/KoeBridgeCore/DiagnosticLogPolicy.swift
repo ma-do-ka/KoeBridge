@@ -31,6 +31,11 @@ public enum DiagnosticLogPolicy {
 
     public static func isEnabled(storedValue: Bool?) -> Bool { storedValue == true }
 
+    /// OS and provider descriptions may include a path, a URL or user content.
+    public static func failure(_ operation: StaticString, error: Error) -> String {
+        "\(operation); code=\((error as NSError).code)"
+    }
+
     /// Log one short *diagnostic code*, not recognized text, URL or credentials.
     public static func sanitizedEvent(_ event: String) -> String? {
         let safe = event.replacingOccurrences(of: "\n", with: " ")

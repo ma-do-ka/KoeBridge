@@ -55,6 +55,26 @@ extension MicrophoneCapture: BenchRecordingCapture {}
     @Published private(set) var statusMessage: String?
     @Published private(set) var errorMessage: String?
 
+    private struct UnsavedClip {
+        let item: BenchRecordingItem
+        let pcm: Data
+        let date: Date
+    }
+    @Published private var unsavedClip: UnsavedClip?
+    var canRetrySave: Bool { unsavedClip != nil && state == .idle }
+
+    func retrySave() {
+        guard canRetrySave, let clip = unsavedClip else { return }
+        do {
+            _ = try progressStore.saveRecording(for: clip.item, pcm16LE: clip.pcm, recordedAt: clip.date)
+            unsavedClip = nil
+            errorMessage = nil
+            statusMessage = "WAVファイルを保存しました"
+        } catch {
+            errorMessage = "WAVファイルを保存できません。保存先を確認して再試行してください。"
+        }
+    }
+
     private let controller: VoiceController
     private let selectedInputUID: @MainActor () -> String
     private let requestMicPermission: () async -> Bool
@@ -149,7 +169,7 @@ extension MicrophoneCapture: BenchRecordingCapture {}
     }
 
     func startRecording() {
-        guard state == .idle else { return }
+        guard unsavedClip == nil, state == .idle else { return }
         errorMessage = nil
         statusMessage = nil
         guard controller.beginBenchRecordingSession(onInterrupt: { [weak self] in
@@ -371,8 +391,9 @@ extension MicrophoneCapture: BenchRecordingCapture {}
                 return
             }
 
+            let recordedAt = Date()
             do {
-                let saved = try self.progressStore.saveRecording(for: item, pcm16LE: pcm)
+                let saved = try self.progressStore.saveRecording(for: item, pcm16LE: pcm, recordedAt: recordedAt)
                 let durationText = String(format: "%.2f", saved.duration)
                 if saved.isTooShort {
                     self.statusMessage = "\(item.sentence.id) を保存しましたが、0.3秒未満（\(durationText)秒）のため再録音をおすすめします"
@@ -390,7 +411,8 @@ extension MicrophoneCapture: BenchRecordingCapture {}
                     self.selectedClipID = next.clipID
                 }
             } catch {
-                self.errorMessage = "WAVファイルの保存に失敗しました: \(error.localizedDescription)"
+                self.unsavedClip = UnsavedClip(item: item, pcm: pcm, date: recordedAt)
+                self.errorMessage = "WAVファイルを保存できません。保存先を確認して再試行してください。"
             }
             self.state = .idle
             self.sessionGeneration = nil
@@ -403,7 +425,13 @@ extension MicrophoneCapture: BenchRecordingCapture {}
         guard losses == 0 else { return }
         let pcm = pcmBuffer.drain()
         guard !pcm.isEmpty else { return }
-        try? progressStore.saveRecording(for: item, pcm16LE: pcm)
+        let date = Date()
+        do {
+            _ = try progressStore.saveRecording(for: item, pcm16LE: pcm, recordedAt: date)
+        } catch {
+            unsavedClip = UnsavedClip(item: item, pcm: pcm, date: date)
+            DiagnosticLog.record("bench recording save pending")
+        }
     }
 
     func cancelRecording(reason: String?) {
