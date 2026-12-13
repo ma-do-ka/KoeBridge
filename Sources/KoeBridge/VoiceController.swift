@@ -689,6 +689,10 @@ import KoeBridgeEngines
             retentionStatus = "履歴の参照を読み込めないため、保存音声の自動整理を保留しています。"
             return
         }
+        if !retainedAudio.countsKnown {
+            retentionStatus = "保存音声の容量・ファイル数は不明です。保存先を確認できるまで自動整理を保留しています。"
+            return
+        }
         retentionStatus = "\(retainedAudio.bytesUsed) / 250,000,000 bytes・\(retainedAudio.fileCount)ファイル・7日間"
     }
     func cancelReplay() {

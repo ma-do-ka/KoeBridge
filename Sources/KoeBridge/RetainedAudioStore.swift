@@ -20,6 +20,7 @@ import KoeBridgeCore
 
     private(set) var bytesUsed = 0
     private(set) var fileCount = 0
+    private(set) var countsKnown = false
 
     init(directory: URL = RecentTranscriptArchive.defaultFileURL.deletingLastPathComponent()
         .appendingPathComponent("RetainedAudio", isDirectory: true), capacity: Int = 250_000_000,
@@ -165,6 +166,7 @@ import KoeBridgeCore
         var retryable: Set<UUID> = []
         var directoryInfo = stat()
         if lstat(directory.path, &directoryInfo) == 0, directoryInfo.st_mode & S_IFMT != S_IFDIR {
+            countsKnown = false
             DiagnosticLog.record("retained_audio_sweep_held reason=directory_unavailable")
             return history.referencedAudioIDs
         }
@@ -174,6 +176,7 @@ import KoeBridgeCore
         do { files = try wavFiles() }
         catch let error as POSIXError where error.code == .ENOENT { files = [] }
         catch {
+            countsKnown = false
             DiagnosticLog.record("retained_audio_sweep_held reason=directory_unavailable")
             return history.referencedAudioIDs
         }
@@ -243,11 +246,16 @@ import KoeBridgeCore
     private func refreshCounts(_ listed: [URL]? = nil) {
         // Count actual files, including any deletion failure, rather than claiming space was freed.
         // Directory URLs can carry cached resource values from before unlink.
-        let files = (listed ?? (try? wavFiles()) ?? []).map { URL(fileURLWithPath: $0.path) }.filter {
+        let listing: [URL]
+        do { listing = try listed ?? wavFiles() }
+        catch let error as POSIXError where error.code == .ENOENT { listing = [] }
+        catch { countsKnown = false; return }
+        let files = listing.map { URL(fileURLWithPath: $0.path) }.filter {
             (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         }
         fileCount = files.count
         bytesUsed = files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        countsKnown = true
     }
 
     func clear(history: inout TranscriptHistoryStore) {
@@ -256,10 +264,10 @@ import KoeBridgeCore
         let files: [URL]
         var info = stat()
         if lstat(directory.path, &info) == 0 {
-            guard info.st_mode & S_IFMT == S_IFDIR else { return }
-            do { files = try wavFiles() } catch { return }
+            guard info.st_mode & S_IFMT == S_IFDIR else { countsKnown = false; return }
+            do { files = try wavFiles() } catch { countsKnown = false; return }
         } else {
-            guard errno == ENOENT else { return }
+            guard errno == ENOENT else { countsKnown = false; return }
             files = []
         }
         var removedAll = true

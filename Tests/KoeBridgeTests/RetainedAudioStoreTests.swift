@@ -84,6 +84,7 @@ import KoeBridgeCore
         #expect(try Data(contentsOf: file) == PCM16WAV.encode(pcm))
         let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        #expect(store.countsKnown && store.fileCount == 1 && store.bytesUsed == pcm.count + 44)
     }
 
     @Test func launchAndLaterSweepsWaitForReadableHistory() throws {
@@ -113,6 +114,59 @@ import KoeBridgeCore
         store.reconcileAtLaunch(history: &history, retentionEnabled: true)
         #expect(!FileManager.default.fileExists(atPath: file.path))
     }
+
+    @Test func coldStartLinkedDirectoryHoldsSweepAndClearWithUnknownCounts() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var history = TranscriptHistoryStore(fileURL: root.appendingPathComponent("history.json"))
+        history.remember("fixture", isPartial: false, delivery: .reviewRequired, engine: "test")
+        let record = try #require(history.entries.first)
+        let directory = root.appendingPathComponent("audio")
+        let writer = RetainedAudioStore(directory: directory)
+        let pcm = Data([1, 0])
+        writer.write(pcm: pcm, record: record, history: &history)
+        let asset = try #require(history.entries.first?.audioAsset)
+        let moved = root.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: directory, to: moved)
+        try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: moved)
+        let original = moved.appendingPathComponent(record.id.uuidString + ".wav")
+        let wav = try Data(contentsOf: original)
+        for clear in [false, true] {
+            let store = RetainedAudioStore(directory: directory)
+            #expect(!store.countsKnown)
+            if clear { store.clear(history: &history) }
+            else {
+                let retryable = store.sweep(history: &history)
+                #expect(retryable.contains(record.id))
+            }
+            #expect(!store.countsKnown)
+            #expect(store.bytesUsed == 0 && store.fileCount == 0)
+            #expect(history.entries.first?.audioAsset == asset)
+            #expect(try Data(contentsOf: original) == wav)
+        }
+        try FileManager.default.removeItem(at: directory)
+        try FileManager.default.moveItem(at: moved, to: directory)
+        let store = RetainedAudioStore(directory: directory)
+        store.sweep(history: &history)
+        #expect(store.countsKnown)
+        #expect(store.bytesUsed == wav.count && store.fileCount == 1)
+        #expect(history.entries.first?.audioAsset == asset)
+    }
+
+    @Test func missingDirectoryIsKnownEmptyAfterSweepOrClear() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var history = TranscriptHistoryStore(fileURL: root.appendingPathComponent("history.json"))
+        for clear in [false, true] {
+            let store = RetainedAudioStore(directory: root.appendingPathComponent("audio"))
+            #expect(!store.countsKnown)
+            if clear { store.clear(history: &history) }
+            else { store.sweep(history: &history) }
+            #expect(store.countsKnown)
+            #expect(store.bytesUsed == 0 && store.fileCount == 0)
+        }
+    }
+
 
     @Test func replacedReplayPathAndLinkedRetentionDirectoryAreNotFollowed() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
