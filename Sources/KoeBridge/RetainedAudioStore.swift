@@ -233,7 +233,7 @@ import KoeBridgeCore
             index += 1
         }
         refreshCounts(files)
-        if retryable.isEmpty, index == 0, live.count == files.count, live.count == liveNames.count,
+        if countsKnown, retryable.isEmpty, index == 0, live.count == files.count, live.count == liveNames.count,
            fileCount == live.count, bytesUsed == total {
             validatedIDs = Set(live.map { $0.0.id })
             validUntil = live.reduce(.distantFuture) { limit, item in
@@ -250,11 +250,28 @@ import KoeBridgeCore
         do { listing = try listed ?? wavFiles() }
         catch let error as POSIXError where error.code == .ENOENT { listing = [] }
         catch { countsKnown = false; return }
-        let files = listing.map { URL(fileURLWithPath: $0.path) }.filter {
-            (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        var count = 0
+        var bytes = 0
+        for file in listing {
+            do {
+                let values = try URL(fileURLWithPath: file.path)
+                    .resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                guard let regular = values.isRegularFile else { countsKnown = false; return }
+                guard regular else { continue }
+                guard let size = values.fileSize else { countsKnown = false; return }
+                count += 1
+                bytes += size
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                continue
+            } catch let error as POSIXError where error.code == .ENOENT {
+                continue
+            } catch {
+                countsKnown = false
+                return
+            }
         }
-        fileCount = files.count
-        bytesUsed = files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        fileCount = count
+        bytesUsed = bytes
         countsKnown = true
     }
 

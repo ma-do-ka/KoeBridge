@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import Darwin
 import Testing
 import KoeBridgeCore
 @testable import KoeBridge
@@ -150,6 +151,58 @@ import KoeBridgeCore
         store.sweep(history: &history)
         #expect(store.countsKnown)
         #expect(store.bytesUsed == wav.count && store.fileCount == 1)
+        #expect(history.entries.first?.audioAsset == asset)
+    }
+
+    @Test func coldStartSearchDeniedDirectoryKeepsReferencesAndCountsUnknown() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = root.appendingPathComponent("audio")
+        defer {
+            _ = chmod(directory.path, 0o700)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let historyURL = root.appendingPathComponent("history.json")
+        var history = TranscriptHistoryStore(fileURL: historyURL)
+        history.remember("fixture", isPartial: false, delivery: .reviewRequired, engine: "test")
+        let record = try #require(history.entries.first)
+        let writer = RetainedAudioStore(directory: directory)
+        writer.write(pcm: Data([1, 0]), record: record, history: &history)
+        let asset = try #require(history.entries.first?.audioAsset)
+        let file = directory.appendingPathComponent(record.id.uuidString + ".wav")
+        let wav = try Data(contentsOf: file)
+        #expect(writer.countsKnown && writer.fileCount == 1 && writer.bytesUsed == wav.count)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: directory.path)
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(names.contains(file.lastPathComponent))
+        var info = stat()
+        let result = lstat(file.path, &info)
+        let failure = errno
+        try #require(result == -1 && failure == EACCES)
+
+        for enabled in [true, false] {
+            var loaded = TranscriptHistoryStore(fileURL: historyURL)
+            let store = RetainedAudioStore(directory: directory)
+            #expect(!store.countsKnown)
+            store.reconcileAtLaunch(history: &loaded, retentionEnabled: enabled)
+            // Zero-initialized numbers must not be presented as known empty.
+            #expect(!store.countsKnown)
+            #expect(store.fileCount == 0 && store.bytesUsed == 0)
+            #expect(!store.sweepIsReusable)
+            #expect(loaded.entries.first?.audioAsset == asset)
+            #expect(TranscriptHistoryStore(fileURL: historyURL).entries.first?.audioAsset == asset)
+        }
+        writer.sweep(history: &history)
+        #expect(!writer.countsKnown)
+        #expect(writer.fileCount == 1 && writer.bytesUsed == wav.count)
+        #expect(!writer.sweepIsReusable)
+        #expect(history.entries.first?.audioAsset == asset)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        #expect(try Data(contentsOf: file) == wav)
+        let recovered = RetainedAudioStore(directory: directory)
+        recovered.sweep(history: &history)
+        #expect(recovered.countsKnown)
+        #expect(recovered.fileCount == 1 && recovered.bytesUsed == wav.count)
         #expect(history.entries.first?.audioAsset == asset)
     }
 
