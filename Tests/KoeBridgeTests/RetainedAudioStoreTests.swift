@@ -172,7 +172,25 @@ import KoeBridgeCore
         let wav = try Data(contentsOf: file)
         #expect(writer.countsKnown && writer.fileCount == 1 && writer.bytesUsed == wav.count)
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: directory.path)
-        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        let names: [String] = try {
+            let fd = Darwin.open(directory.path, O_DIRECTORY | O_NOFOLLOW | O_RDONLY)
+            try #require(fd >= 0)
+            let opened = fdopendir(fd)
+            if opened == nil { _ = Darwin.close(fd) }
+            let stream = try #require(opened)
+            defer { _ = closedir(stream) }
+            var names: [String] = []
+            while true {
+                errno = 0
+                let entry = readdir(stream)
+                let readError = errno
+                guard let entry else { try #require(readError == 0); break }
+                if let name = withUnsafeBytes(of: &entry.pointee.d_name, {
+                    String(validatingCString: $0.bindMemory(to: CChar.self).baseAddress!)
+                }) { names.append(name) }
+            }
+            return names
+        }()
         #expect(names.contains(file.lastPathComponent))
         var info = stat()
         let result = lstat(file.path, &info)
