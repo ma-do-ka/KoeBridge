@@ -104,7 +104,9 @@ fi
 test -s "$APP/Contents/Resources/KoeBridge_AppIcon.icns"
 chmod +x "$APP/Contents/MacOS/KoeBridge"
 if [ "${KOEBRIDGE_UNIVERSAL:-0}" = "1" ]; then
-  lipo "$APP/Contents/MacOS/KoeBridge" -verify_arch arm64 x86_64
+  for arch in arm64 x86_64; do
+    lipo "$APP/Contents/MacOS/KoeBridge" -verify_arch "$arch"
+  done
 fi
 plutil -lint "$APP/Contents/Info.plist"
 codesign --force --sign "$SIGN_IDENTITY" "$APP"

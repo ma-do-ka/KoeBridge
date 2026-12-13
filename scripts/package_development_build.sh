@@ -48,7 +48,9 @@ if [ "$PACKAGE_SIGNING" = stable ]; then
     exit 1
   fi
 fi
-lipo "$APP_PATH/Contents/MacOS/KoeBridge" -verify_arch arm64 x86_64
+for arch in arm64 x86_64; do
+  lipo "$APP_PATH/Contents/MacOS/KoeBridge" -verify_arch "$arch"
+done
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Contents/Info.plist")" = "$BUILD_NUMBER"
 ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$STAGE/$ARCHIVE_NAME"
 test -s "$STAGE/$ARCHIVE_NAME"
