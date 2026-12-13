@@ -61,7 +61,10 @@ sys.exit(int(os.environ.get('TEST_DISPLAY_STATUS', '0')))
 """)
         self.write_tool("lipo", """import json, os, sys
 from pathlib import Path
-Path('architectures.json').write_text(json.dumps(sys.argv[1:]))
+path = Path('architectures.json')
+calls = json.loads(path.read_text()) if path.exists() else []
+calls.append(sys.argv[1:])
+path.write_text(json.dumps(calls))
 sys.exit(int(os.environ.get('TEST_LIPO_STATUS', '0')))
 """)
         self.write_tool("ditto", """import sys
@@ -101,7 +104,8 @@ Path(sys.argv[-1]).write_bytes(b'fixture archive, not a signed macOS app')
         self.assertEqual(json.loads((self.root / "verified.json").read_text()),
                          ["--verify", "--deep", "--strict", str(staged)])
         self.assertEqual(json.loads((self.root / "architectures.json").read_text()),
-                         [str(staged / "Contents/MacOS/KoeBridge"), "-verify_arch", "arm64", "x86_64"])
+                         [[str(staged / "Contents/MacOS/KoeBridge"), "-verify_arch", "arm64"],
+                          [str(staged / "Contents/MacOS/KoeBridge"), "-verify_arch", "x86_64"]])
 
     def test_default_keeps_explicit_adhoc_universal_build(self):
         self.assert_packaged(self.run_package(KOEBRIDGE_SIGNING_IDENTITY="pinned-certificate"))

@@ -36,7 +36,9 @@ test -x "$FW/Versions/B/Autoupdate"
 test -d "$FW/Versions/B/Updater.app"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$FW/Resources/Info.plist")" = '2.10.1'
 codesign --verify --deep --strict "$FW"
-lipo "$FW/Sparkle" -verify_arch arm64 x86_64
+for arch in arm64 x86_64; do
+  lipo "$FW/Sparkle" -verify_arch "$arch"
+done
 for arch in arm64 x86_64; do
   otool -arch "$arch" -L "$APP_PATH/Contents/MacOS/KoeBridge" | grep -F '@rpath/Sparkle.framework/' >/dev/null
   otool -arch "$arch" -l "$APP_PATH/Contents/MacOS/KoeBridge" | grep -F '@executable_path/../Frameworks' >/dev/null
@@ -45,5 +47,7 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$APP_PATH/Contents
 ICON_SHA256="$(shasum -a 256 "$APP_PATH/Contents/Resources/KoeBridge_AppIcon.icns" | awk '{print $1}')"
 test "$ICON_SHA256" = 10186e4ecd7927a0d25c2fc26eed8c83db1f21def23f267f4695ca45f04f10f5
 codesign --verify --deep --strict "$APP_PATH"
-lipo "$APP_PATH/Contents/MacOS/KoeBridge" -verify_arch arm64 x86_64
+for arch in arm64 x86_64; do
+  lipo "$APP_PATH/Contents/MacOS/KoeBridge" -verify_arch "$arch"
+done
 echo "Verified: $ARCHIVE_NAME (metadata, licenses, Sparkle, icon, signature, architectures, SHA-256)"
