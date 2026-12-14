@@ -4,15 +4,15 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
   <channel>
     <title>KoeBridge</title>
     <item>
-      <title>KoeBridge 1.1.44 (Build 99)</title>
-      <pubDate>Fri, 04 Dec 2026 09:10:35 +0900</pubDate>
-      <sparkle:version>99</sparkle:version>
-      <sparkle:shortVersionString>1.1.44</sparkle:shortVersionString>
+      <title>KoeBridge 1.2.0 (Build 100)</title>
+      <pubDate>Sun, 13 Dec 2026 18:31:26 +0900</pubDate>
+      <sparkle:version>100</sparkle:version>
+      <sparkle:shortVersionString>1.2.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0.0</sparkle:minimumSystemVersion>
-      <enclosure url="https://github.com/ma-do-ka/KoeBridge/releases/download/v1.1.44/KoeBridge-v1.1.44-macOS-universal-development.zip" length="9848385" type="application/octet-stream" sparkle:edSignature="QWFjXJDa4jClJeSwd7cOc1kePL7do9dwyGT6eyQOu8YqT8d8UKykR8TReypS+/1I2fKI8i3sRg252oheA2WIDQ=="></enclosure>
+      <enclosure url="https://github.com/ma-do-ka/KoeBridge/releases/download/v1.2.0/KoeBridge-v1.2.0-macOS-universal-development.zip" length="9818350" type="application/octet-stream" sparkle:edSignature="vTPYdMPhdYy5B+gcLAN8IB1KSjpRT2JFpwwWWW7YAB8wVAgE7Vk4Q53i3/FuE9OwlEhbgRqAgBSMpyFsq/gHDQ=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: DZ1V81ci9YU5+7r/DLgz0zXLbr2NmnWBPE1zv+yZpenEdDAfUrKRwZdTROKfPiAy8caP7meRN+K3+PKaqXauDA==
-length: 1066
+edSignature: x0QTcqTl78ptwnog0amN7EBcTU/pIeVRpVBtXFOVnE2tjZx/0b0Vw/wGlvpOPR2AhFpGDhNbOyZXhGO5NIRcBw==
+length: 1064
 -->
