@@ -119,87 +119,77 @@ struct SettingsGeneralPage: View {
         }
     }
 
-    private var generalReadinessCard: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                if guide.microphoneStatus != .authorized {
-                    Label("マイクの許可が必要です", systemImage: "exclamationmark.circle.fill")
-                        .foregroundStyle(.orange)
-                } else if controller.requestedMode == .gemini && !controller.hasKey {
-                    Label("Gemini APIキーを確認してください。Apple認識への切替が必要な場合があります。",
-                          systemImage: "exclamationmark.circle.fill")
-                        .foregroundStyle(.orange)
-                } else if controller.requestedMode == .amivoice && !controller.hasAmiVoiceKey {
-                    Label("AmiVoice APIキーを確認してください。Apple認識への切替が必要な場合があります。",
-                          systemImage: "exclamationmark.circle.fill")
-                        .foregroundStyle(.orange)
-                } else if #unavailable(macOS 26), controller.requestedMode == .local &&
-                            SFSpeechRecognizer.authorizationStatus() != .authorized {
-                    Label("Appleの音声認識への許可を確認してください。マイク許可とは別に管理されます。",
-                          systemImage: "exclamationmark.circle.fill")
-                        .foregroundStyle(.orange)
-                } else if controller.automaticPaste &&
-                            (!guide.accessibilityGranted || !guide.postEventGranted) {
-                    Label("自動入力に必要なmacOSの許可を確認してください。",
-                          systemImage: "exclamationmark.circle.fill")
-                        .foregroundStyle(.orange)
-                } else if !controller.automaticPaste {
-                    Label("文字起こしの準備を確認しました",
-                          systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                } else {
-                    Label("音声入力に必要な基本設定を確認できました",
-                          systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                }
-                HStack(spacing: 12) {
-                    Label(guide.microphoneStatus == .authorized ? "マイク許可済み" : "マイク要確認",
-                          systemImage: "mic")
-                    Label((guide.accessibilityGranted && guide.postEventGranted
-                             ? "入力操作許可済み" : "入力操作要確認"),
-                          systemImage: "keyboard")
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 10) {
-                    if controller.requestedMode == .gemini {
-                        HStack {
-                            Label("Gemini：" + controller.keyRegistration(.gemini).label, systemImage: "key")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Button("APIキー設定") { navigate(.gemini) }.settingsControlFocus("general")
-                        }
-                    } else if controller.requestedMode == .amivoice {
-                        HStack {
-                            Label("AmiVoice：" + controller.keyRegistration(.amivoice).label, systemImage: "key")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Button("AmiVoice設定") { navigate(.amivoice) }.settingsControlFocus("general")
-                        }
-                    }
-                    HStack(spacing: 10) {
-                        Button("音声入力の設定") { navigate(.voice) }
-                            .settingsControlFocus(ids: (controller.requestedMode == .gemini || controller.requestedMode == .amivoice) ? [] : ["general"])
-                        Button("許可を再確認") {
-                            guide.refreshFromSettings()
-                            generalPermissionCheckedAt = Date()
-                        }
-                        Button("対処方法") { navigate(.permissions) }
-                    }
-                }
-                .controlSize(.small)
-                if let checked = generalPermissionCheckedAt {
-                    Text("許可状態を確認しました：\(checked.formatted(date: .omitted, time: .shortened))")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Text("許可状態はmacOSが管理します。KoeBridgeから強制的にONにはできません。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+    private var engineStatus: FirstRunChecklist.Engine {
+        func status(_ registration: KeychainStore.Registration) -> FirstRunChecklist.Key {
+            switch registration {
+            case .registered: return .registered
+            case .missing: return .missing
+            case .unavailable: return .unavailable
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(8)
-        } label: {
-            Label("準備状況と困ったとき", systemImage: "checkmark.shield")
+        }
+        switch controller.requestedMode {
+        case .gemini: return .gemini(status(controller.keyRegistration(.gemini)))
+        case .amivoice: return .amiVoice(status(controller.keyRegistration(.amivoice)))
+        case .local:
+            if #unavailable(macOS 26) {
+                return .apple(needsSpeechPermission: SFSpeechRecognizer.authorizationStatus() != .authorized)
+            }
+            return .apple(needsSpeechPermission: false)
         }
     }
 
+    private var generalReadinessCard: some View {
+        let steps = FirstRunChecklist.steps(
+            engine: engineStatus, mic: guide.microphoneStatus.rawValue,
+            requesting: guide.microphoneRequestInProgress, autoPaste: controller.automaticPaste,
+            accessibility: guide.accessibilityGranted, post: guide.postEventGranted)
+        let outstanding = steps.filter { $0.state == .action || $0.state == .pending }.count
+        return GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(outstanding == 0 ? "基本設定の不足はありません。接続・録音・挿入は未テストです。" :
+                     "要確認・確認中：\(outstanding)件。変更したら「一般」に戻って確認できます。")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.updatesFrequently)
+                Button("許可状態を再確認") {
+                    guide.refreshFromSettings()
+                    generalPermissionCheckedAt = Date()
+                }
+                .settingsControlFocus("general")
+                .disabled(guide.microphoneRequestInProgress)
+                .accessibilityHint("macOSの許可状態を読み直します。新しい許可は求めません")
+                if let checked = generalPermissionCheckedAt {
+                    Text("前回の再確認：\(checked.formatted(date: .omitted, time: .standard))")
+                        .font(.callout)
+                }
+                ForEach(steps) { step in
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(step.text, systemImage: symbol(step.state))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel(Text(step.text))
+                        if step.state != .pending {
+                            Button(step.action) {
+                                NotificationCenter.default.post(name: .settingsDestinationRequested, object: step.id)
+                            }
+                            .accessibilityHint("設定項目へ移動します。許可の要求や設定の変更はしません")
+                        }
+                    }
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Label("初回セットアップと権限の確認", systemImage: "checkmark.shield")
+        }
+    }
+
+    private func symbol(_ state: FirstRunChecklist.State) -> String {
+        switch state {
+        case .checked: return "checkmark.circle"
+        case .optional: return "info.circle"
+        case .action: return "exclamationmark.circle"
+        case .pending: return "clock"
+        }
+    }
 }
 #endif

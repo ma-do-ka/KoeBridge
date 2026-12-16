@@ -109,6 +109,7 @@ Sources/KoeBridgeCore/DiagnosticFileStore.swift
 Sources/KoeBridgeCore/DiagnosticLogPolicy.swift
 Sources/KoeBridgeCore/DirectInputObservation.swift
 Sources/KoeBridgeCore/FinalizationPolicy.swift
+Sources/KoeBridgeCore/FirstRunChecklist.swift
 Sources/KoeBridgeCore/GeminiPostProcessWire.swift
 Sources/KoeBridgeCore/GeminiPrewarm.swift
 Sources/KoeBridgeCore/GeminiRecheckWire.swift
@@ -268,6 +269,7 @@ Tests/KoeBridgeCoreTests/DeveloperToolsUnlockTests.swift
 Tests/KoeBridgeCoreTests/DiagnosticLogPolicyTests.swift
 Tests/KoeBridgeCoreTests/DirectInputObservationTests.swift
 Tests/KoeBridgeCoreTests/DirectTypingPlanTests.swift
+Tests/KoeBridgeCoreTests/FirstRunChecklistTests.swift
 Tests/KoeBridgeCoreTests/GD308Fixture.swift
 Tests/KoeBridgeCoreTests/GeminiFailureTests.swift
 Tests/KoeBridgeCoreTests/GeminiFinalizationTests.swift

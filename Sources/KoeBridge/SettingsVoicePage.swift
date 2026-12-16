@@ -9,6 +9,10 @@ struct SettingsVoicePage: View {
     var body: some View {
         SettingsPageScrollView(section: .voice, focusRequest: focusRequest) {
             VStack(alignment: .leading, spacing: 18) {
+                Button("初回セットアップ・権限を確認") {
+                    NotificationCenter.default.post(name: .settingsDestinationRequested, object: "general")
+                }
+                .accessibilityHint("一般で認識方法、APIキー、マイクと自動入力の状態を確認します")
                 GroupBox {
                     VStack(spacing: 0) {
                         SettingsRow("文字起こしの方法",
