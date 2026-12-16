@@ -25,7 +25,7 @@ struct AmiVoiceVocabularyManagementTests {
                 let store = AmiVoiceDictionarySyncStore(defaults: defaults)
                 let term = LearnedTerm(term: "Fixture", originalFragment: "Fixture")
                 var learned = SettingsArray<LearnedTerm>("learnedTerms", defaults: defaults)
-                #expect(learned.save([term]))
+                #expect({ learned.save([term]) }())
                 #expect(store.saveEntries([AmiVoiceDictionaryEntry(id: term.id, written: "Fixture")]))
                 let transport = MockAmiVoiceDictionaryTransport()
                 let engine = AmiVoiceDictionarySyncEngine(
