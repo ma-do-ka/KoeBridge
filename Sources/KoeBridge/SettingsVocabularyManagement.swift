@@ -113,7 +113,7 @@ struct AmiVoiceSyncStatusSection: View {
         } else {
             switch status.lastResult {
             case .temporaryFailure, .alreadyInFlight, .storeFailure:
-                Label(copy.syncBarPending(status.pendingCount), systemImage: "wifi.exclamationmark")
+                Label(copy.syncBarPending(status.pendingCount), systemImage: status.manualIssue == nil ? "wifi.exclamationmark" : "pause.circle")
                     .font(.system(size: 12))
                     .foregroundStyle(.orange)
             case .success, .noChanges:
@@ -144,14 +144,45 @@ struct AmiVoiceSyncStatusSection: View {
             errorBanner(copy.syncErrorCap, actionTitle: copy.syncErrorCapButton, action: onOpenManagement)
         case .validation:
             errorBanner(copy.syncErrorValidation(status.quarantinedCount), actionTitle: copy.syncErrorValidationButton, action: onOpenManagement)
-        case .network, .timeout, .server, .profileMissing, .store, .unknown:
+        case .unknown:
+            if let issue = status.manualIssue {
+                Label(manualMessage(issue), systemImage: "pause.circle")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .network, .timeout, .server, .profileMissing:
             if status.lastResult == .temporaryFailure {
-                errorBanner(copy.syncErrorTemporary, actionTitle: copy.syncErrorTemporaryButton) {
+                errorBanner(temporaryMessage, actionTitle: copy.syncErrorTemporaryButton) {
                     Task { _ = await controller.amiVoiceVocabularyManagement.syncNow(for: key) }
                 }
             }
+        case .store:
+            Text("同期結果の保存を確認できません。保存状態を確認してください。")
+                .font(.system(size: 12))
         case nil:
             EmptyView()
+        }
+    }
+
+    private var temporaryMessage: String {
+        switch status.lastErrorClass {
+        case .network: return "接続できないため、辞書の同期を保留しています。"
+        case .timeout: return "辞書の同期が時間切れになりました。反映状況は未確認です。"
+        case .profileMissing: return "同期先の辞書を確認できませんでした。"
+        default: return "同期先が一時的に利用できません。"
+        }
+    }
+
+    private func manualMessage(_ issue: AmiVoiceDictionaryManualIssue) -> String {
+        switch issue {
+        case .cancelled: return "同期処理を中断しました。送信先の反映状況は未確認です。"
+        case .invalidRequest: return "同期のリクエストを確認してください。個別の語の拒否とは確定していません。"
+        case .malformedResponse: return "同期先の応答形式を確認できません。反映状況は未確認です。"
+        case .requestTooLarge: return "同期先が要求サイズを拒否しました。辞書の語数上限とは別です。"
+        case .rejectedRead: return "辞書の照合を拒否されました。個別の語は除外していません。"
+        case .unexpectedStatus: return "同期先から想定外の応答がありました。反映状況は未確認です。"
+        case .unclassified: return "同期できたか確認できません。設定と同期先をご確認ください。"
         }
     }
 
