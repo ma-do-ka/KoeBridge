@@ -6,6 +6,7 @@ import KoeBridgeCore
 struct HistoryView: View {
     @ObservedObject var controller: VoiceController
     @State private var selectedID: UUID?
+    @State private var showRecovery = false
     @State private var confirmDeleteAll = false
     @State private var query = ""
     @State private var learningRecord: TranscriptRecord?
@@ -199,12 +200,16 @@ struct HistoryView: View {
                 Text("反映を確認できないアプリでは「受理は未確認」と表示します。再送の前に入力先を確認してください。")
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
+                Button("復旧箱…") { showRecovery = true }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+                    .accessibilityHint("未入力・受理未確認・要確認の文章を開きます")
                 Button("履歴をすべて削除", role: .destructive) { confirmDeleteAll = true }
                     .disabled(controller.history.isEmpty && controller.rejectedHistoryText == nil)
             }
         }
         .padding(16)
         .frame(minWidth: 650, minHeight: 390)
+        .sheet(isPresented: $showRecovery) { TakeRecoveryView(controller: controller) }
         .sheet(item: $learningRecord) { record in
             HistoryLearningEditor(controller: controller, record: record)
         }
