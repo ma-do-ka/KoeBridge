@@ -4,7 +4,7 @@ import Testing
 
 struct UsageMonitorTests {
     @Test func taggedTokensPreserveOldRowsAndWireIdentities() throws {
-        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let at = Date()
         let usage = GeminiTokenUsage(promptTokens: 3, responseTokens: 2, totalTokens: 5)
         let legacy = GeminiTokenSample(at: at, usage: usage)
         let data = try JSONEncoder().encode(legacy)
