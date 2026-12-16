@@ -733,6 +733,14 @@ public final class AmiVoiceVocabularyManagement: @unchecked Sendable {
 
     // MARK: - Sync triggers and rollback
 
+    public func hasInterruptedSync(for key: AmiVoiceDictionaryProfileKey) -> Bool {
+        store.showsInterruptedReflection(key)
+    }
+
+    public func resumeInterruptedSync(for key: AmiVoiceDictionaryProfileKey) async -> AmiVoiceDictionarySyncOutcome {
+        await engine.resumeInterruptedSync(for: key)
+    }
+
     public func syncNow(for key: AmiVoiceDictionaryProfileKey) async -> AmiVoiceDictionarySyncOutcome {
         await engine.syncNow(for: key, trigger: .userAction)
     }

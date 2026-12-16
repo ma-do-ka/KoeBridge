@@ -60,7 +60,51 @@ struct AmiVoiceSyncStatusSection: View {
     private var status: AmiVoiceDictionarySyncStatus { controller.currentAmiVoiceDictionarySyncStatus }
     private var copy: AmiVoiceVocabularyManagementCopy.Type { AmiVoiceVocabularyManagementCopy.self }
 
+    @State private var confirmRecovery = false
+    @State private var recoveryBusy = false
+    @State private var recoveryFailed = false
+
     var body: some View {
+        let target = key
+        if controller.amiVoiceVocabularyManagement.hasInterruptedSync(for: target) {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("前回の辞書同期は未照合です。自動では再送しません。", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                if !controller.hasAmiVoiceDictionarySyncConsent || !controller.amiVoiceDictionarySyncEnabled {
+                    Text("送信を再開するには、自動同期の同意と設定を確認してください。")
+                } else {
+                    Button("現在の辞書で再開…") { confirmRecovery = true }
+                        .disabled(recoveryBusy)
+                        .confirmationDialog("サーバーの辞書を現在の内容で上書きしますか？",
+                                            isPresented: $confirmRecovery, titleVisibility: .visible) {
+                            Button("内容を確認して1回だけ送信", role: .destructive) {
+                                guard !recoveryBusy else { return }
+                                recoveryBusy = true
+                                Task {
+                                    let result = await controller.amiVoiceVocabularyManagement
+                                        .resumeInterruptedSync(for: target)
+                                    recoveryFailed = result.kind != .success && result.kind != .capExceeded
+                                    recoveryBusy = false
+                                }
+                            }
+                            Button("取消", role: .cancel) {}
+                        } message: {
+                            Text("前の送信が届いている可能性があります。空の辞書はここでは送信しません。")
+                        }
+                    if recoveryFailed {
+                        Text("照合は未完了です。送信できる語彙と同期の設定を確認してください。")
+                    }
+                }
+            }
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+            .id(target)
+        } else {
+            regularStatus
+        }
+    }
+
+    @ViewBuilder private var regularStatus: some View {
         let summary = controller.amiVoiceVocabularyManagement.summary(for: key)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
