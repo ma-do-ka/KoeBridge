@@ -265,6 +265,15 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
         self.usedMode = preferred.label
     }
 
+    /// Unlike replay and meeting, automated delivery always requires a final.
+    func finishLocalDictation(using recognizer: LocalTranscribing) async throws -> String {
+        let final = try await recognizer.endAudioAndAwaitFinal()
+        try Task.checkCancellation()
+        guard !finished else { throw CancellationError() }
+        successfulEngine = .local
+        return final
+    }
+
     var recoverableText: String {
         let cloudRecovery = [cloud?.assembler.recoveryText, amiVoice?.assembler.recoveryText]
             .compactMap { $0 }

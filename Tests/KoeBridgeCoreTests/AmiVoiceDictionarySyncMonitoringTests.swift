@@ -103,6 +103,299 @@ private func makeMonitoringFixture(
 }
 
 struct AmiVoiceDictionarySyncMonitoringTests {
+    @Test func interruptedOverwriteHoldsEveryImplicitTriggerWithoutTransport() async throws {
+        let f = try makeMonitoringFixture()
+        defer { f.cleanup() }
+        f.store.automaticSyncEnabled = true
+        let held = try #require(f.store.beginReflection(f.key, replacing: nil))
+        let reopened = AmiVoiceDictionarySyncStore(defaults: f.defaults)
+        let engine = AmiVoiceDictionarySyncEngine(
+            store: reopened, transport: f.transport, apiKeyProvider: { "fixture" })
+        #expect(reopened.showsInterruptedReflection(f.key))
+        #expect(await engine.performLaunchConsistencyPass(for: f.key).kind == .storeFailure)
+        for trigger in [AmiVoiceDictionarySyncTrigger.debounced, .retry, .launch, .userAction, .rollback, .deleteAll] {
+            #expect(await engine.syncNow(for: f.key, trigger: trigger).kind == .storeFailure)
+        }
+        #expect(await engine.resumeInterruptedSync(for: f.key).kind == .disabled)
+        #expect(f.transport.calls.isEmpty)
+        #expect(reopened.pendingReflection(f.key) == held)
+    }
+
+    private func prepareRejection(_ f: MonitoringFixture) async throws {
+        for word in ["BadWord", "KoeBridge"] {
+            let added = await f.engine.upsertEntry(
+                AmiVoiceDictionaryEntry(written: word, createdAt: t0), for: f.key, state: .readyToSync)
+            try #require(added)
+        }
+        await f.engine.setAutomaticSyncEnabled(true)
+    }
+
+    @Test func entryRejectionStopsAfterOptOutOrTaskCancellation() async throws {
+        for optOut in [true, false] {
+            let f = try makeMonitoringFixture()
+            defer { f.cleanup() }
+            try await prepareRejection(f)
+            let store = f.store
+            let engine = f.engine
+            let key = f.key
+            f.transport.replaceHandler = { _ in
+                if optOut {
+                    store.automaticSyncEnabled = false
+                } else {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+                throw AmiVoiceDictionaryTransportError.entryValidation(.init(field: .written, value: "BadWord"))
+            }
+            let request = Task { await engine.syncNow(for: key) }
+            let outcome = await request.value
+            #expect(outcome.kind == (optOut ? .disabled : .temporaryFailure))
+            #expect(request.isCancelled == !optOut)
+            #expect(store.pendingReflection(key) == nil)
+            #expect(f.transport.calls.map(\.method) == ["POST"])
+            let status = await engine.status(for: key)
+            #expect(status.quarantinedCount == 1)
+            #expect(status.pendingCount == 1)
+            if !optOut { #expect(status.manualIssue == .cancelled) }
+        }
+    }
+
+    @Test func recoveryRejectionConsumesTicketAndNextSyncSendsOnlySurvivor() async throws {
+        let f = try makeMonitoringFixture()
+        defer { f.cleanup() }
+        try await prepareRejection(f)
+        let store = f.store
+        let key = f.key
+        AmiVoiceDictionarySyncConsentStore(defaults: f.defaults)
+            .record(copyIdentifier: AmiVoiceVocabularyManagementCopy.consentCopyIdentifier, at: t0)
+        // Interrupt a real attempt after the engine creates its profile and ticket.
+        f.transport.replaceHandler = { _ in throw CancellationError() }
+        #expect(await f.engine.syncNow(for: key).kind == .storeFailure)
+        let prior = try #require(store.pendingReflection(key))
+        f.transport.resetCalls()
+        f.transport.replaceHandler = { _ in
+            let ticket = try #require(store.pendingReflection(key))
+            #expect(ticket != prior)
+            throw AmiVoiceDictionaryTransportError.entryValidation(.init(field: .written, value: "BadWord"))
+        }
+        let rejected = await f.engine.resumeInterruptedSync(for: key)
+        #expect(rejected.kind == .validationFailed)
+        #expect(rejected.quarantinedCount == 1)
+        #expect(store.pendingReflection(key) == nil)
+        #expect(await f.engine.resumeInterruptedSync(for: key).kind == .storeFailure)
+        #expect(f.transport.calls.map(\.method) == ["POST"])
+        f.transport.replaceHandler = nil
+        #expect(await f.engine.syncNow(for: key).kind == .success)
+        #expect(f.transport.calls.map(\.method) == ["POST", "POST"])
+        #expect(f.transport.calls.last?.payloads.map(\.written) == ["KoeBridge"])
+        #expect(store.pendingReflection(key) == nil)
+    }
+
+    @Test func lateEntryRejectionRequiresBothActiveAndPersistedTicket() async throws {
+        for replacePersisted in [false, true] {
+            let f = try makeMonitoringFixture()
+            defer { f.cleanup() }
+            try await prepareRejection(f)
+            let store = f.store
+            let key = f.key
+            let other = AmiVoiceDictionarySyncStore(defaults: f.defaults)
+            f.transport.replaceHandler = { _ in
+                let ticket = try #require(store.pendingReflection(key))
+                if replacePersisted {
+                    // The original store still owns its in-memory ticket.
+                    let next = try #require(other.beginReflection(key, replacing: ticket))
+                    #expect(next != ticket)
+                } else {
+                    // The receipt still matches, but the active owner is gone.
+                    store.releaseReflection(key, ownedBy: ticket)
+                }
+                throw AmiVoiceDictionaryTransportError.entryValidation(.init(field: .written, value: "BadWord"))
+            }
+            #expect(await f.engine.syncNow(for: key).kind == .storeFailure)
+            let held = try #require(store.pendingReflection(key))
+            #expect(other.ownsReflection(key, token: held) == replacePersisted)
+            #expect(await f.engine.status(for: key).quarantinedCount == 0)
+            #expect(await f.engine.syncNow(for: key).kind == .storeFailure)
+            #expect(store.pendingReflection(key) == held)
+            #expect(f.transport.calls.map(\.method) == ["POST"])
+        }
+    }
+
+    @Test func unclassifiedPostBlocksAutomaticTriggersAcrossReopenUntilManualSync() async throws {
+        let f = try makeMonitoringFixture()
+        defer { f.cleanup() }
+        try await prepareRejection(f)
+        f.transport.replaceHandler = { _ in throw AmiVoiceDictionaryTransportError.unclassified }
+        #expect(await f.engine.syncNow(for: f.key).kind == .temporaryFailure)
+        #expect(f.store.pendingReflection(f.key) == nil)
+        f.transport.replaceHandler = nil
+        let reopened = AmiVoiceDictionarySyncStore(defaults: f.defaults)
+        let engine = AmiVoiceDictionarySyncEngine(
+            store: reopened, transport: f.transport, apiKeyProvider: { "fixture" })
+        #expect(await engine.performLaunchConsistencyPass(for: f.key).kind == .temporaryFailure)
+        for trigger in [AmiVoiceDictionarySyncTrigger.debounced, .retry, .launch] {
+            #expect(await engine.syncNow(for: f.key, trigger: trigger).kind == .temporaryFailure)
+        }
+        #expect(await engine.resyncAfterMonitoredQuarantine(for: f.key).kind == .temporaryFailure)
+        #expect(await engine.status(for: f.key).manualIssue == .unclassified)
+        #expect(f.transport.calls.map(\.method) == ["POST"])
+        #expect(await engine.resumeManuallyHeldSync(for: f.key).kind == .success)
+        #expect(await engine.status(for: f.key).manualIssue == nil)
+        #expect(f.transport.calls.map(\.method) == ["POST", "POST"])
+    }
+
+    @Test func everyManualIssueBlocksAutomaticTransport() async throws {
+        let failures: [AmiVoiceDictionaryTransportError?] = [
+            .malformedResponse, .temporary(.unexpectedStatus(302)), .temporary(.cancelled), nil
+        ]
+        for failure in failures {
+            let f = try makeMonitoringFixture()
+            defer { f.cleanup() }
+            try await prepareRejection(f)
+            if let failure {
+                f.transport.replaceHandler = { _ in throw failure }
+                #expect(await f.engine.syncNow(for: f.key).kind == .temporaryFailure)
+                #expect(!Task.isCancelled)
+            } else {
+                #expect(await f.engine.syncNow(for: f.key).kind == .success)
+                var profiles = f.store.loadProfiles()
+                let index = try #require(profiles.indices.first)
+                profiles[index].manualIssueCode = "later-code"
+                profiles[index].lastResult = .temporaryFailure
+                profiles[index].lastErrorClass = .unknown
+                _ = f.store.saveProfiles(profiles)
+            }
+            #expect(f.store.profile(for: f.key)?.manualIssueCode != nil)
+            f.transport.replaceHandler = nil
+            let callCount = f.transport.calls.count
+            #expect(await f.engine.performLaunchConsistencyPass(for: f.key).kind == .temporaryFailure)
+            for trigger in [AmiVoiceDictionarySyncTrigger.debounced, .retry, .launch] {
+                #expect(await f.engine.syncNow(for: f.key, trigger: trigger).kind == .temporaryFailure)
+            }
+            #expect(await f.engine.resyncAfterMonitoredQuarantine(for: f.key).kind == .temporaryFailure)
+            #expect(f.transport.calls.count == callCount)
+        }
+    }
+
+    @Test func deleteAllAndRollbackCanCrossManualHold() async throws {
+        let deletion = try makeMonitoringFixture()
+        defer { deletion.cleanup() }
+        try await prepareRejection(deletion)
+        deletion.transport.replaceHandler = { _ in throw AmiVoiceDictionaryTransportError.unclassified }
+        #expect(await deletion.engine.syncNow(for: deletion.key).kind == .temporaryFailure)
+        #expect(deletion.store.profile(for: deletion.key)?.manualIssueCode != nil)
+        deletion.transport.replaceHandler = nil
+        let deleteCallCount = deletion.transport.calls.count
+        #expect(await deletion.engine.deleteAllServerWords(for: deletion.key).kind == .success)
+        #expect(deletion.transport.calls.count > deleteCallCount)
+        #expect(deletion.transport.calls.last?.method == "POST")
+
+        let rollback = try makeMonitoringFixture()
+        defer { rollback.cleanup() }
+        try await prepareRejection(rollback)
+        #expect(await rollback.engine.syncNow(for: rollback.key).kind == .success)
+        let snapshot = try #require(rollback.store.snapshots(for: rollback.key).first)
+        rollback.transport.replaceHandler = { _ in throw AmiVoiceDictionaryTransportError.unclassified }
+        #expect(await rollback.engine.syncNow(for: rollback.key).kind == .temporaryFailure)
+        #expect(rollback.store.profile(for: rollback.key)?.manualIssueCode != nil)
+        rollback.transport.replaceHandler = nil
+        let rollbackCallCount = rollback.transport.calls.count
+        _ = await rollback.engine.rollbackProfile(for: rollback.key, toSnapshotID: snapshot.id)
+        #expect(rollback.transport.calls.count > rollbackCallCount)
+        #expect(rollback.transport.calls.last?.method == "POST")
+    }
+
+    @Test func onlyExplicitSyncNowResumesManualHold() async throws {
+        let f = try makeMonitoringFixture()
+        defer { f.cleanup() }
+        try await prepareRejection(f)
+        f.transport.replaceHandler = { _ in throw AmiVoiceDictionaryTransportError.unclassified }
+        #expect(await f.engine.syncNow(for: f.key).kind == .temporaryFailure)
+        #expect(f.store.profile(for: f.key)?.manualIssueCode != nil)
+        f.transport.replaceHandler = nil
+        let callCount = f.transport.calls.count
+        #expect(await f.engine.syncNow(for: f.key).kind == .temporaryFailure)
+        #expect(f.transport.calls.count == callCount)
+        #expect(await f.engine.resumeManuallyHeldSync(for: f.key).kind == .success)
+        #expect(f.transport.calls.count > callCount)
+        #expect(f.store.profile(for: f.key)?.manualIssueCode == nil)
+    }
+
+    @Test func receiptOwnershipAndManualRecoveryAreSingleUse() async throws {
+        let f = try makeMonitoringFixture()
+        defer { f.cleanup() }
+        let _ = try await syncedEntry(f, written: "Fixture", createdAt: t0)
+        let consent = AmiVoiceDictionarySyncConsentStore(defaults: f.defaults)
+        consent.record(copyIdentifier: AmiVoiceVocabularyManagementCopy.consentCopyIdentifier, at: t0)
+        let first = try #require(f.store.beginReflection(f.key, replacing: nil))
+        f.store.releaseReflection(f.key, ownedBy: first)
+        let second = try #require(f.store.beginReflection(f.key, replacing: first))
+        #expect(!f.store.resolveReflection(f.key, ownedBy: first))
+        f.store.releaseReflection(f.key, ownedBy: second)
+        f.transport.resetCalls()
+        f.transport.replaceHandler = { _ in throw AmiVoiceDictionaryTransportError.temporary(.network) }
+        #expect(await f.engine.resumeInterruptedSync(for: f.key).kind == .storeFailure)
+        #expect(await f.engine.syncNow(for: f.key, trigger: .retry).kind == .storeFailure)
+        #expect(f.store.showsInterruptedReflection(f.key))
+        #expect(f.transport.calls.map(\.method) == ["POST"])
+        f.transport.replaceHandler = nil
+        #expect(await f.engine.resumeInterruptedSync(for: f.key).kind == .success)
+        #expect(f.store.pendingReflection(f.key) == nil)
+        #expect(await f.engine.resumeInterruptedSync(for: f.key).kind == .storeFailure)
+        #expect(f.transport.calls.map(\.method) == ["POST", "POST"])
+    }
+
+    @Test func interruptionDuringKeyLookupPreventsStaleOrUnconsentedRecovery() async throws {
+        for mode in 0...3 {
+            let f = try makeMonitoringFixture()
+            defer { f.cleanup() }
+            let _ = try await syncedEntry(f, written: "Fixture", createdAt: t0)
+            let consent = AmiVoiceDictionarySyncConsentStore(defaults: f.defaults)
+            consent.record(copyIdentifier: AmiVoiceVocabularyManagementCopy.consentCopyIdentifier, at: t0)
+            let first = try #require(f.store.beginReflection(f.key, replacing: nil))
+            f.store.releaseReflection(f.key, ownedBy: first)
+            f.transport.resetCalls()
+            let gate = MonitoringAsyncGate()
+            let entered = LockedFlag()
+            let engine = AmiVoiceDictionarySyncEngine(store: f.store, transport: f.transport, apiKeyProvider: {
+                entered.set()
+                await gate.wait()
+                return "fixture"
+            })
+            let key = f.key
+            let request = Task { await engine.resumeInterruptedSync(for: key) }
+            for _ in 0..<1000 where !entered.isSet { try await Task.sleep(for: .milliseconds(1)) }
+            #expect(entered.isSet)
+            switch mode {
+            case 0: f.store.automaticSyncEnabled = false
+            case 1: request.cancel()
+            case 2: consent.clear()
+            default: #expect(f.store.saveEntries([]))
+            }
+            gate.open()
+            let result = await request.value
+            #expect(result.kind == .disabled || result.kind == .storeFailure)
+            #expect(f.transport.calls.isEmpty)
+            #expect(f.store.pendingReflection(key) == first)
+        }
+    }
+
+    @Test func acceptedSendWithLostLocalOwnershipRemainsUnverified() async throws {
+        let f = try makeMonitoringFixture()
+        defer { f.cleanup() }
+        let _ = try await syncedEntry(f, written: "Fixture", createdAt: t0)
+        f.transport.resetCalls()
+        let store = f.store
+        f.transport.replaceHandler = { payloads in
+            store.automaticSyncEnabled = false
+            return payloads
+        }
+        #expect(await f.engine.syncNow(for: f.key).kind == .storeFailure)
+        #expect(f.store.showsInterruptedReflection(f.key))
+        f.store.automaticSyncEnabled = true
+        #expect(await f.engine.performLaunchConsistencyPass(for: f.key).kind == .storeFailure)
+        #expect(f.transport.calls.map(\.method) == ["POST"])
+    }
+
     private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
 
     /// Upserts one entry, enables sync, and syncs it so it lands in

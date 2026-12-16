@@ -16,7 +16,7 @@ import KoeBridgeEngines
         let japaneseHint: () -> Bool
         let makeAmiVoice: (String) -> AmiVoiceWebSocketConnection
         let recordExists: () -> Bool
-        let append: (String) -> Bool
+        let append: (TranscriptRecord.Retranscription) -> Bool
         let setRecordID: (UUID?) -> Void
         let setStatus: (String) -> Void
     }
@@ -75,6 +75,7 @@ import KoeBridgeEngines
                 run.updateRetention(revision)
                 guard replayJob == job, !Task.isCancelled else { return }
                 let text: String
+                var requiresReview = false
                 switch engine {
                 case .local:
                     guard pcm.count <= 50 * 32_000 else { throw RetainedAudioStore.ReplayError.localLimit }
@@ -86,7 +87,9 @@ import KoeBridgeEngines
                         try await local.appendRecoveryPCM(pcm, range: offset..<min(offset + 3_200, pcm.count))
                         await Task.yield()
                     }
-                    text = try await local.endAudioAndAwaitFinal()
+                    let result = try await local.finishForReview()
+                    text = result.text
+                    requiresReview = result.requiresReview
                 case .gemini:
                     guard let key = run.loadKey(.gemini) else { throw VoiceController.AppError.noKey }
                     text = try await GeminiAudioRechecker.recognize(pcm16LE: pcm,
@@ -103,9 +106,16 @@ import KoeBridgeEngines
                     text = try await Self.streamReplayPCM(pcm, through: connection)
                 }
                 try Task.checkCancellation()
-                guard replayJob == job, run.recordExists() else { return }
-                let saved = run.append(text)
-                run.setStatus(saved ? "再文字起こし結果を履歴に追加しました" : "再文字起こし結果は未保存です")
+                guard replayJob == job, run.recordExists(), run.hasAsset(source.asset) else { return }
+                // Keep the original delivery and the copied text intact. The label
+                // remains visible next to this alternate result after relaunch.
+                let label = engine.label + (requiresReview ? "（末尾未確定・要確認）" : "")
+                let saved = run.append(.init(engine: label, text: text))
+                if requiresReview {
+                    run.setStatus(saved ? "末尾が未確定です。履歴の途中結果を確認してください" : "末尾が未確定です。途中結果は未保存です")
+                } else {
+                    run.setStatus(saved ? "再文字起こし結果を履歴に追加しました" : "再文字起こし結果は未保存です")
+                }
             } catch {
                 DiagnosticLog.record("audio replay recognition failed; category=\(VoiceController.failureCategory(error))")
                 if replayJob == job, !Task.isCancelled {

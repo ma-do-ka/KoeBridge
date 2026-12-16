@@ -1,7 +1,55 @@
 #if os(macOS)
 import Foundation
+import AppKit
+import KoeBridgeCore
 import Testing
 @testable import KoeBridge
+
+@MainActor struct SettingsSearchPresentationTests {
+    private let first = SettingsSearchEntry(id: "one", section: .voice, title: "入力", keywords: "")
+    private let second = SettingsSearchEntry(id: "two", section: .history, title: "履歴", keywords: "")
+
+    @Test func firstResultCountEdgesAndEmptyAreAnnounced() {
+        var cursor = SettingsSearchCursor()
+        let rows = [first, second]
+        let initial = cursor.move(0, in: rows)
+        #expect(initial.contains("2件中1件目、入力"))
+        let atStart = cursor.move(-1, in: rows)
+        #expect(atStart.hasPrefix("先頭です"))
+        let next = cursor.move(1, in: rows)
+        #expect(next.contains("2件中2件目、履歴"))
+        let atEnd = cursor.move(1, in: rows)
+        #expect(atEnd.hasPrefix("最後です"))
+        #expect(cursor.target(rows)?.id == second.id)
+        #expect(cursor.target([first])?.id == first.id)
+        let empty = cursor.move(0, in: [])
+        #expect(empty.contains("0件"))
+        #expect(cursor.target([]) == nil)
+        #expect(cursor.chosen == nil)
+    }
+
+    @Test func fieldEditorCompositionProtectsSearchActions() {
+        let editor = NSTextView(frame: .zero)
+        editor.setMarkedText("あ", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(SettingsSearchCursor.composing(editor))
+        editor.unmarkText()
+        #expect(!SettingsSearchCursor.composing(editor))
+        #expect(!SettingsSearchCursor.composing(nil))
+    }
+
+    @Test func returningToSearchInvalidatesAnEarlierFocusRequest() {
+        var paths = SettingsNavigation()
+        paths.focus(second)
+        let prior = paths.focusRequest
+        #expect(prior?.id == second.id)
+        paths.select(paths.selected)
+        #expect(paths.focusRequest == nil)
+        paths.focus(second)
+        #expect(paths.focusRequest != prior)
+        #expect(SettingsSearchCursor.minimumWindow == NSSize(width: 850, height: 610))
+    }
+}
 
 @MainActor struct VoiceCommandPresentationTests {
     @Test func shortcutTablesPreservePersistedValuesAndKeyBindings() throws {

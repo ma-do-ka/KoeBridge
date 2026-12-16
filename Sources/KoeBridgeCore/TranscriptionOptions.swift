@@ -148,6 +148,22 @@ public struct SettingsArray<Row: Codable> {
         state = .loaded
     }
 
+    /// Restricted to the two-store vocabulary deletion. A cache readback
+    /// confirms only this process's current view, not durable storage.
+    mutating func checkVocabularySnapshot() -> Bool {
+        let matches = state != .corrupt && original == defaults.object(forKey: key) as? NSObject
+        if !matches { reload() }
+        return matches
+    }
+
+    mutating func writeVocabularyAndVerify(data: Data) -> Bool {
+        guard checkVocabularySnapshot() else { return false }
+        defaults.set(data, forKey: key)
+        reload()
+        guard case .loaded = state, original == (data as NSData) else { return false }
+        return true
+    }
+
     public mutating func resetCorruptValue() {
         if state == .corrupt, original == defaults.object(forKey: key) as? NSObject {
             defaults.removeObject(forKey: key)

@@ -539,6 +539,7 @@ import KoeBridgeEngines
     }
     @Published private(set) var lastMetrics = ""
     @Published private(set) var usedMode = ""
+    @Published var takeRecoveryIntent: TakeRecovery.Intent?
     private(set) var historyRevision: UInt64 = 0
     @Published private(set) var history: [TranscriptRecord] = [] { didSet { historyRevision &+= 1 } }
     @Published private(set) var historyProblem = ""
@@ -725,7 +726,7 @@ import KoeBridgeEngines
                 japaneseHint: { self.japaneseHint },
                 makeAmiVoice: { self.makeAmiVoiceConnectionInstance(apiKey: $0, engine: self.amiVoiceEngine, vocabulary: self.currentAudioVocabulary) },
                 recordExists: { self.historyStore.entries.contains(where: { $0.id == record.id }) },
-                append: { self.historyStore.appendRetranscription(record.id, result: .init(engine: engine.label, text: $0)) },
+                append: { self.historyStore.appendRetranscription(record.id, result: $0) },
                 setRecordID: { self.replayRecordID = $0 },
                 setStatus: { self.replayStatus = $0 }
             )
@@ -1896,6 +1897,12 @@ import KoeBridgeEngines
         }
     }
 
+    static func validateFinalTranscript(_ result: String) throws {
+        guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AppleLocalTranscriber.LocalError.empty(nil)
+        }
+    }
+
     private func transmit(_ stream: AsyncStream<Data>, take: DictationTake) async {
         do {
             let mode = try await prepareRecognizer(take)
@@ -1934,13 +1941,10 @@ import KoeBridgeEngines
                 }
                 guard !take.finished, !Task.isCancelled else { return }
                 guard take.audioIntegrity.droppedChunks == 0 else { throw AppError.audioDropped }
-                result = try await recognizer.endAudioAndAwaitFinal()
-                take.successfulEngine = .local
+                result = try await take.finishLocalDictation(using: recognizer)
             }
             guard !take.finished, !Task.isCancelled else { return }
-            guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw AppleLocalTranscriber.LocalError.empty(nil)
-            }
+            try Self.validateFinalTranscript(result)
             // The capture-stop hold was provisional: a non-empty cloud
             // transcript corroborates speech on its own, while near-silence
             // and missing evidence stay fail-closed for every engine.
@@ -2653,6 +2657,7 @@ import KoeBridgeEngines
             case .endedBeforeAudio: return "apple.ended_before_audio"
             }
         }
+        if error is LocalFinalizationHold { return "apple.unconfirmed_tail" }
         if error is CancellationError { return "cancelled" }
         return "other"
     }
@@ -2701,11 +2706,21 @@ import KoeBridgeEngines
     }
 
     @discardableResult func copyRecord(_ record: TranscriptRecord) -> Bool { TextInsertion.copy(record.text) }
+    func recordRecoveryOutcome(_ outcome: DictationDelivery.Outcome, for row: TranscriptRecord) {
+        guard TakeRecovery.unique(row.id, in: history) == row else { return }
+        switch outcome.delivery {
+        case .verifiedInserted, .attemptedUnconfirmed, .partiallyDirect, .interruptedDelivery:
+            // Never downgrade an uncertain or partial result into a retryable entry.
+            historyStore.updateDelivery(row.id, to: outcome.delivery)
+        default: break
+        }
+    }
+
     func deleteRecord(_ id: UUID) {
         if replayRecordID == id { cancelReplay() }
         historyStore.delete(id); refreshRetainedAudio()
     }
-    func clearHistory() { cancelReplay(); historyStore.deleteAll() }
+    func clearHistory() { cancelReplay(); historyStore.deleteAll(); refreshRetainedAudio() }
     func clearUsageMonitor() { usageStore.deleteAll() }
 
     func saveKey(_ key: String) throws {
@@ -2749,6 +2764,7 @@ import KoeBridgeEngines
         switch error {
         case let error as AppError: description = error.errorDescription
         case let error as AppleLocalTranscriber.LocalError: description = error.errorDescription
+        case let error as LocalFinalizationHold: description = error.errorDescription
         case let error as GeminiLiveConnection.ConnectionError: description = error.errorDescription
         case let error as AmiVoiceWebSocketConnection.ConnectionError: description = error.errorDescription
         case let error as AmiVoiceProviderError: description = error.errorDescription

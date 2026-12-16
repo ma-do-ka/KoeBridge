@@ -192,7 +192,7 @@ struct SettingsAmiVoicePage: View {
                                 onOpenApiKey: { postSettingsDestination("amivoice-apikey") }
                             )
                             HStack(spacing: 12) {
-                                Button(copy.openManagementButton) { showVocabularyManagement = true }
+                                Button(copy.openManagementButton) { showVocabularyManagement = true }.settingsControlFocus("amivoice-vocabulary-management")
                                 Button(copy.rollbackButton) { showSyncHistory = true }
                                     .disabled(!controller.amiVoiceDictionarySyncEnabled
                                               || controller.amiVoiceVocabularyManagement
@@ -219,6 +219,8 @@ struct SettingsAmiVoicePage: View {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("AmiVoiceの利用中は、録音した音声を株式会社アドバンスト・メディア（Advanced Media）のクラウドサーバーへ送信します。")
+                            .focusable()
+                            .settingsControlFocus("amivoice-privacy")
                         Text("接続先は「\(AmiVoiceWire.nologWebSocketEndpoint)」（nolog/・ログ保存なしエンドポイント）を使用します。")
                         Text("無料枠：エンジンごとに月60分（3,600秒）のVAD検出発話時間（音声が検出された発話区間）が無料です（毎月1日0:00 JSTにリセット）。")
                         Text("超過料金：無料枠を超えた分は ¥0.04125/秒（¥2.475/分、税込）です。実際の利用量・請求額はAmiVoice Cloud Platformのマイページで確認してください。")

@@ -69,6 +69,7 @@ struct UsageMonitorView: View {
         var tokens: [TokenBar] = []
         var outcomes: [UsageEngine: [UsageOutcome: Int]] = [:]
         var totalTokens = 0
+        var tokensByModel: [String: Int] = [:]
 
         static func aggregate(events: [EngineUsageSample],
                               tokens tokenSamples: [GeminiTokenSample],
@@ -95,6 +96,9 @@ struct UsageMonitorView: View {
                 let date = bucket(sample.at)
                 tokens[date] = GeminiTokenUsage.adding(sample.totalTokens, to: tokens[date, default: 0])
                 totals.totalTokens = GeminiTokenUsage.adding(sample.totalTokens, to: totals.totalTokens)
+                let model = sample.modelLabel
+                let previous = totals.tokensByModel[model] ?? 0
+                totals.tokensByModel[model] = GeminiTokenUsage.adding(sample.totalTokens, to: previous)
             }
             totals.engines = grouped.map {
                 EngineBar(bucket: $0.key.date, engine: $0.key.engine, count: $0.value.count, seconds: $0.value.seconds)
@@ -359,6 +363,17 @@ struct UsageMonitorView: View {
                         if chart.tokens.isEmpty {
                             emptyState("トークン情報を取得できていません。APIが使用されていないことを意味するものではありません。")
                         } else {
+                            ForEach(chart.tokensByModel.keys.sorted(), id: \.self) { model in
+                                if let count = chart.tokensByModel[model] {
+                                    HStack(alignment: .firstTextBaseline) {
+                                        Text(verbatim: model).fixedSize(horizontal: false, vertical: true)
+                                        Spacer()
+                                        Text(count.formatted()).monospacedDigit()
+                                    }
+                                    .font(.caption)
+                                    .accessibilityElement(children: .combine)
+                                }
+                            }
                             Chart(chart.tokens) { item in
                                 BarMark(x: .value("受信時刻", item.bucket, unit: scale.component),
                                         y: .value("トークン数", item.tokens))

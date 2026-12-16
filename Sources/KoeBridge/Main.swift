@@ -318,6 +318,18 @@ enum ApplicationRelauncher {
         if event?.type != .leftMouseUp || event?.modifierFlags.contains(.control) == true {
             statusPopover.performClose(nil)
             let menu = NSMenu()
+            if let intent = controller.takeRecoveryIntent {
+                if let row = intent.resolve(in: controller.history, revision: controller.historyRevision) {
+                    let time = row.recordedAt.formatted(date: .abbreviated, time: .standard)
+                    let retry = menu.addItem(withTitle: "復旧箱から再挿入：\(time)",
+                                             action: #selector(insertRecoveryFromMenu(_:)), keyEquivalent: "")
+                    retry.representedObject = intent.nonce
+                    retry.target = self
+                    menu.addItem(.separator())
+                } else {
+                    controller.takeRecoveryIntent = nil
+                }
+            }
             let entries = RecentHistoryMenuPolicy.entries(from: controller.history)
             if !entries.isEmpty {
                 let history = NSMenu()
@@ -457,7 +469,19 @@ enum ApplicationRelauncher {
         }
     }
 
-    private func insertRecentHistory(_ record: TranscriptRecord) {
+    @objc private func insertRecoveryFromMenu(_ sender: NSMenuItem) {
+        guard let intent = controller.takeRecoveryIntent,
+              let nonce = sender.representedObject as? UUID, nonce == intent.nonce else { return }
+        controller.takeRecoveryIntent = nil
+        guard let row = intent.resolve(in: controller.history, revision: controller.historyRevision) else {
+            windows.showHistoryFeedback(title: "未送信", detail: "もう一度、復旧箱で準備してください。",
+                                        success: false, statusButton: item.button)
+            return
+        }
+        insertRecentHistory(row, recovery: intent)
+    }
+
+    private func insertRecentHistory(_ record: TranscriptRecord, recovery: TakeRecovery.Intent? = nil) {
         guard let ticket = controller.reserveHistoryInsertion() else {
             statusPopover.performClose(nil)
             windows.showHistoryFeedback(title: "未送信", detail: DictationDelivery.postingBusyDetail,
@@ -471,6 +495,11 @@ enum ApplicationRelauncher {
         Task { @MainActor [weak self, controller] in
             await controller.performHistoryIntent(ticket, deadline: deadline) {
                 guard let delegate = self else { return }
+                if let recovery, recovery.resolve(in: controller.history, revision: controller.historyRevision) != record {
+                    delegate.windows.showHistoryFeedback(title: "未送信", detail: "復旧箱で項目を選び直してください。",
+                                                         success: false, statusButton: delegate.item.button)
+                    return
+                }
                 let start = DictationDelivery.historyStart(record: delegate.controller.history.first { $0.id == record.id },
                                                            busy: delegate.controller.historyAdmissionBusy)
                 switch start {
@@ -479,6 +508,7 @@ enum ApplicationRelauncher {
                         success: false, statusButton: delegate.item.button)
                 case .success(let current):
                     let outcome = await delegate.controller.insertHistory(current.text, to: target, ticket: ticket)
+                    if recovery != nil { controller.recordRecoveryOutcome(outcome, for: current) }
                     let detail = delegate.controller.isHistorySaved(current.id)
                         ? outcome.historyInsertionDetail : "文字起こしは未保存です。再送する前に入力先を確認してください。"
                     delegate.windows.showHistoryFeedback(title: outcome.historyInsertionTitle, detail: detail,
@@ -710,7 +740,7 @@ enum ApplicationRelauncher {
             (.translateSelection, controller.translateShortcut),
             (.fixLastInput, controller.fixLastShortcut)
         ]
-        guard !bindings.contains(where: { $0.0 != action && $0.1 == choice }) else { return false }
+        guard InternalShortcutConflict.owners(of: choice, excluding: action, in: bindings).isEmpty else { return false }
         if activeChoice == choice && !rearm { return true }
         operationPressDown = false
         policy.reset()

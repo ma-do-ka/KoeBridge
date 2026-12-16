@@ -103,6 +103,31 @@ struct SettingsAboutPage: View {
                 }
                 .settingsTarget("about")
 
+                DisclosureGroup("English setup & recovery") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("These links open existing settings in Japanese. They do not change your preferences or request access.")
+                        ForEach(EnglishFirstRun.items) { item in
+                            Divider()
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(item.explanation)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let destination = item.destination {
+                                    Button(item.title) {
+                                        NotificationCenter.default.post(name: .settingsDestinationRequested, object: destination.id)
+                                    }
+                                    .accessibilityHint(Text("Open " + destination.section.title + " in Settings"))
+                                } else {
+                                    Text("This setting is unavailable. Reopen Settings and try again.")
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 8)
+                }
+                .accessibilityHint("Expand to set up dictation or find missing text.")
+
+
                 GroupBox {
                     VStack(alignment: .leading, spacing: 0) {
                         SettingsRow("アップデートを自動的に確認",

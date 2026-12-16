@@ -219,6 +219,7 @@ import KoeBridgeCore
         }
         try Task.checkCancellation()
         if state.phase == .cancelled { throw CancellationError() }
+        if state.hasUnconfirmedTail { throw LocalFinalizationHold.unconfirmedTail }
         if let failure = state.failure { throw LocalError.recognitionFailure(failure) }
         guard state.isFinal else { throw LocalError.finalizationTimeout }
         guard !transcript.isEmpty else { throw LocalError.empty(nil) }
