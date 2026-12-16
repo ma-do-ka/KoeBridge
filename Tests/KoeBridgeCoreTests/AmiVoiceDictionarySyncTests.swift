@@ -76,6 +76,173 @@ final class RecordedDictionaryHTTPRequests: @unchecked Sendable {
 }
 
 struct AmiVoiceDictionarySyncTests {
+    @Test func a3cClassificationIgnoresDisplayText() {
+        typealias Wire = AmiVoiceDictionaryTransportError
+        #expect(Wire.classify(CancellationError()).manualIssue == .cancelled)
+        #expect(Wire.classify(URLError(.cancelled)).manualIssue == .cancelled)
+        #expect(Wire.classify(URLError(.badURL)).manualIssue == .invalidRequest)
+        #expect(Wire.classify(URLError(.badServerResponse)).manualIssue == .malformedResponse)
+        #expect(Wire.classify(URLError(.timedOut)) == .temporary(.timeout))
+        #expect(Wire.classify(URLError(.networkConnectionLost)) == .temporary(.network))
+        struct Pretend: LocalizedError { var errorDescription: String? { "cancelled" } }
+        #expect(Wire.classify(Pretend()).manualIssue == .unclassified)
+        #expect(Wire.classify(Wire.authentication) == .authentication)
+    }
+
+    @Test func a3cStatusBoundariesUseInjectedTransport() async throws {
+        typealias Wire = AmiVoiceDictionaryTransportError
+        let profile = try #require(AmiVoiceProfileID("kb_fixture"))
+        let rows: [(Int, String, Wire?)] = [
+            (199, "{}", .temporary(.unexpectedStatus(199))),
+            (200, #"{"profilewords":[]}"#, nil),
+            (201, #"{"profilewords":[]}"#, nil),
+            (299, #"{"profilewords":[]}"#, nil),
+            (300, "{}", .temporary(.unexpectedStatus(300))),
+            (301, "{}", .temporary(.unexpectedStatus(301))),
+            (200, #"{"profilewords":"invalid"}"#, .malformedResponse),
+            (400, #"{"message":"invalid unrelated"}"#, .invalidRequest),
+            (401, #"{"message":"invalid written: x"}"#, .authentication),
+            (403, "{}", .authentication),
+            (404, "{}", .profileMissing),
+            (412, "{}", .temporary(.unexpectedStatus(412))),
+            (413, "{}", .limitExceeded),
+            (414, "{}", .temporary(.unexpectedStatus(414))),
+            (422, #"{"message":"invalid written: x"}"#, .entryValidation(.init(field: .written, value: "x"))),
+            (400, #"{"message":"invalid written:   "}"#, .invalidRequest),
+            (422, #"{"message":"invalid written: \u0007"}"#, .invalidRequest),
+            (422, "{}", .invalidRequest),
+            (429, "{}", .temporary(.serverStatus(429))),
+            (499, "{}", .temporary(.unexpectedStatus(499))),
+            (500, "{}", .temporary(.serverStatus(500))),
+            (501, "{}", .temporary(.serverStatus(501)))
+        ]
+        for (status, body, expected) in rows {
+            let client = AmiVoiceDictionaryAPIClient { request in
+                let response = try #require(HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil))
+                return (Data(body.utf8), response)
+            }
+            var actual: Wire?
+            do {
+                _ = try await client.fetchWords(engine: .e2eJapaneseGeneral, samplingRate: .rate16k,
+                                                profileID: profile, apiKey: "fixture")
+            } catch let failure as Wire {
+                actual = failure
+            }
+            #expect(actual == expected)
+        }
+    }
+
+    @Test func a3cManualHoldDoesNotQuarantineRetryOrInventSuccessfulCap() async throws {
+        let rows: [(AmiVoiceDictionaryTransportError, AmiVoiceDictionaryManualIssue)] = [
+            (.temporary(.cancelled), .cancelled), (.invalidRequest, .invalidRequest),
+            (.malformedResponse, .malformedResponse), (.limitExceeded, .requestTooLarge),
+            (.temporary(.unexpectedStatus(302)), .unexpectedStatus), (.unclassified, .unclassified)
+        ]
+        for (failure, issue) in rows {
+            let suite = "KoeBridge.A3c." + UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = AmiVoiceDictionarySyncStore(defaults: defaults)
+            let wire = MockAmiVoiceDictionaryTransport()
+            let key = AmiVoiceDictionaryProfileKey(engine: .e2eJapaneseGeneral)
+            let engine = AmiVoiceDictionarySyncEngine(store: store, transport: wire, apiKeyProvider: { "fixture" })
+            let added = await engine.upsertEntry(AmiVoiceDictionaryEntry(written: "Fixture"), for: key, state: .readyToSync)
+            #expect(added)
+            let disabled = await engine.syncNow(for: key)
+            #expect(disabled.kind == .disabled)
+            #expect(wire.calls.isEmpty)
+            await engine.setAutomaticSyncEnabled(true)
+            wire.fetchHandler = { throw failure }
+            let get = await engine.performLaunchConsistencyPass(for: key)
+            #expect(get.kind == .temporaryFailure)
+            #expect(wire.calls.map(\.method) == ["GET"])
+            let readStatus = await engine.status(for: key)
+            #expect(readStatus.manualIssue == issue)
+            wire.replaceHandler = { _ in throw failure }
+            let post = await engine.syncNow(for: key)
+            #expect(post.kind == .temporaryFailure)
+            #expect(wire.calls.map(\.method) == ["GET", "POST"])
+            let held = await engine.status(for: key)
+            #expect(held.manualIssue == issue)
+            #expect(held.backoffUntil == nil)
+            #expect(store.profile(for: key)?.consecutiveTemporaryFailures == 0)
+            #expect(held.pendingCount == 1)
+            #expect(held.quarantinedCount == 0)
+            wire.replaceHandler = nil
+            let retried = await engine.syncNow(for: key)
+            #expect(retried.kind == .success)
+            let resumed = await engine.status(for: key)
+            #expect(resumed.manualIssue == nil)
+            #expect(store.profile(for: key)?.manualIssueCode == nil)
+        }
+    }
+
+    @Test func a3cOldProfileAndUnknownCodeRemainReadable() throws {
+        let key = AmiVoiceDictionaryProfileKey(engine: .e2eJapaneseGeneral)
+        let profileID = try #require(AmiVoiceProfileID("kb_fixture"))
+        var profile = AmiVoiceDictionaryProfile(key: key, profileID: profileID)
+        let legacy = try JSONEncoder().encode(profile)
+        #expect(try JSONDecoder().decode(AmiVoiceDictionaryProfile.self, from: legacy) == profile)
+        profile.lastResult = .temporaryFailure
+        profile.lastErrorClass = .unknown
+        profile.manualIssueCode = "later-code"
+        let future = try JSONEncoder().encode(profile)
+        let read = try JSONDecoder().decode(AmiVoiceDictionaryProfile.self, from: future)
+        let status = AmiVoiceDictionarySyncStatus.make(automaticSyncEnabled: true, entries: [], profile: read, key: key)
+        #expect(status.manualIssue == .unclassified)
+    }
+
+    @Test func a3cConcurrentOperationAndRevocationDuringCancelledFetch() async throws {
+        let suite = "KoeBridge.A3c." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AmiVoiceDictionarySyncStore(defaults: defaults)
+        let wire = MockAmiVoiceDictionaryTransport()
+        let key = AmiVoiceDictionaryProfileKey(engine: .e2eJapaneseGeneral)
+        let engine = AmiVoiceDictionarySyncEngine(store: store, transport: wire, apiKeyProvider: { "fixture" })
+        let added = await engine.upsertEntry(AmiVoiceDictionaryEntry(written: "Fixture"), for: key, state: .readyToSync)
+        #expect(added)
+        await engine.setAutomaticSyncEnabled(true)
+        wire.fetchHandler = { [weak engine] in
+            if let engine {
+                let nested = await engine.syncNow(for: key)
+                #expect(nested.kind == .alreadyInFlight)
+                await engine.setAutomaticSyncEnabled(false)
+            }
+            throw CancellationError()
+        }
+        let outcome = await engine.performLaunchConsistencyPass(for: key)
+        let status = await engine.status(for: key)
+        #expect(outcome.kind == .temporaryFailure)
+        #expect(status.manualIssue == .cancelled)
+        #expect(status.backoffUntil == nil)
+        #expect(!status.automaticSyncEnabled)
+        #expect(wire.calls.map(\.method) == ["GET"])
+    }
+
+    @Test func a3cEntryValidationQuarantinesWhenConsentTurnsOffDuringPost() async throws {
+        let suite = "KoeBridge.A3c." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AmiVoiceDictionarySyncStore(defaults: defaults)
+        let wire = MockAmiVoiceDictionaryTransport()
+        let key = AmiVoiceDictionaryProfileKey(engine: .e2eJapaneseGeneral)
+        let engine = AmiVoiceDictionarySyncEngine(store: store, transport: wire, apiKeyProvider: { "fixture" })
+        let added = await engine.upsertEntry(AmiVoiceDictionaryEntry(written: "Fixture"), for: key, state: .readyToSync)
+        #expect(added)
+        await engine.setAutomaticSyncEnabled(true)
+        wire.replaceHandler = { [weak engine] _ in
+            await engine?.setAutomaticSyncEnabled(false)
+            throw AmiVoiceDictionaryTransportError.entryValidation(.init(field: .written, value: "Fixture"))
+        }
+        let outcome = await engine.syncNow(for: key)
+        let status = await engine.status(for: key)
+        #expect(outcome.kind == .disabled)
+        #expect(wire.calls.map(\.method) == ["POST"])
+        #expect(status.quarantinedCount == 1)
+        #expect(status.manualIssue != .cancelled)
+    }
+
     @Test func payloadShapeFullOverwriteAndEmptyDeletePerEngineFamily() async throws {
         let recorder = RecordedDictionaryHTTPRequests()
         let client = AmiVoiceDictionaryAPIClient { request in

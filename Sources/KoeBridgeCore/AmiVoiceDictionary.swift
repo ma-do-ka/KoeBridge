@@ -386,6 +386,47 @@ public enum AmiVoiceDictionaryTransportError: Error, Equatable, Sendable {
     case limitExceeded
     case temporary(AmiVoiceDictionaryTemporaryFailure)
     case malformedResponse
+    case unclassified
+
+    static func classify(_ error: Error) -> Self {
+        if let typed = error as? Self { return typed }
+        if error is CancellationError { return .temporary(.cancelled) }
+        if error is DecodingError { return .malformedResponse }
+        if error is EncodingError { return .invalidRequest }
+        guard let urlError = error as? URLError else { return .unclassified }
+        switch urlError.code {
+        case .cancelled: return .temporary(.cancelled)
+        case .timedOut: return .temporary(.timeout)
+        case .badURL, .unsupportedURL: return .invalidRequest
+        case .cannotParseResponse, .cannotDecodeContentData, .cannotDecodeRawData, .badServerResponse:
+            return .malformedResponse
+        case .networkConnectionLost, .notConnectedToInternet, .cannotFindHost,
+             .cannotConnectToHost, .dnsLookupFailed, .internationalRoamingOff, .dataNotAllowed:
+            return .temporary(.network)
+        default: return .unclassified
+        }
+    }
+
+    /// A POST entry rejection is handled by the existing isolation path.
+    /// A rejected GET is not evidence against any local dictionary row.
+    var manualIssue: AmiVoiceDictionaryManualIssue? {
+        switch self {
+        case .temporary(.cancelled): return .cancelled
+        case .temporary(.unexpectedStatus(_)): return .unexpectedStatus
+        case .invalidRequest: return .invalidRequest
+        case .malformedResponse: return .malformedResponse
+        case .limitExceeded: return .requestTooLarge
+        case .entryValidation(_): return .rejectedRead
+        case .unclassified: return .unclassified
+        case .authentication, .profileMissing, .temporary(.network),
+             .temporary(.timeout), .temporary(.serverStatus(_)): return nil
+        }
+    }
+}
+
+public enum AmiVoiceDictionaryManualIssue: String, Sendable {
+    case cancelled, invalidRequest, malformedResponse, requestTooLarge
+    case rejectedRead, unexpectedStatus, unclassified
 }
 
 public protocol AmiVoiceDictionaryTransport: Sendable {
@@ -550,15 +591,8 @@ public struct AmiVoiceDictionaryAPIClient: AmiVoiceDictionaryTransport {
             let (data, response) = try await perform(request)
             try Self.throwIfError(response: response, data: data)
             return data
-        } catch let error as AmiVoiceDictionaryTransportError {
-            throw error
-        } catch let error as URLError {
-            if error.code == .timedOut { throw AmiVoiceDictionaryTransportError.temporary(.timeout) }
-            if error.code == .cancelled { throw AmiVoiceDictionaryTransportError.temporary(.cancelled) }
-            throw AmiVoiceDictionaryTransportError.temporary(.network)
         } catch {
-            if error is CancellationError { throw AmiVoiceDictionaryTransportError.temporary(.cancelled) }
-            throw AmiVoiceDictionaryTransportError.temporary(.network)
+            throw AmiVoiceDictionaryTransportError.classify(error)
         }
     }
 
@@ -574,7 +608,15 @@ public struct AmiVoiceDictionaryAPIClient: AmiVoiceDictionaryTransport {
         guard !(200..<300).contains(response.statusCode) else { return }
         switch response.statusCode {
         case 400, 422:
-            throw AmiVoiceDictionaryTransportError.entryValidation(parseEntryRejection(from: data))
+            // Do not quarantine an arbitrary word for an unrelated 400/422.
+            guard let rejection = parseEntryRejection(from: data),
+                  rejection.field != .unknown, let value = rejection.value,
+                  !value.trimmingCharacters(
+                    in: .whitespacesAndNewlines.union(.controlCharacters)
+                  ).isEmpty else {
+                throw AmiVoiceDictionaryTransportError.invalidRequest
+            }
+            throw AmiVoiceDictionaryTransportError.entryValidation(rejection)
         case 401, 403:
             throw AmiVoiceDictionaryTransportError.authentication
         case 404:
@@ -620,6 +662,9 @@ public struct AmiVoiceDictionaryProfile: Codable, Equatable, Sendable {
     public var consecutiveTemporaryFailures: Int
     public var backoffUntil: Date?
     public var authenticationBlocked: Bool
+    // Optional raw code keeps old profiles decodable in both directions.
+    // Never persist server text or an entry value here.
+    var manualIssueCode: String? = nil
 
     public init(
         key: AmiVoiceDictionaryProfileKey,
@@ -655,6 +700,11 @@ public struct AmiVoiceDictionarySyncStatus: Codable, Equatable, Sendable {
     public var backoffUntil: Date?
     public var activeProfileID: String?
     public var softCapExceeded: Bool
+    private var manualIssueCode: String? = nil
+    public var manualIssue: AmiVoiceDictionaryManualIssue? {
+        guard lastResult == .temporaryFailure, lastErrorClass == .unknown else { return nil }
+        return manualIssueCode.flatMap { AmiVoiceDictionaryManualIssue(rawValue: $0) } ?? .unclassified
+    }
 
     public init(
         automaticSyncEnabled: Bool,
@@ -694,7 +744,7 @@ public struct AmiVoiceDictionarySyncStatus: Codable, Equatable, Sendable {
         let quarantinedCount = states.filter { $0.state == .syncFailed }.count
         let pendingReviewCount = states.filter { $0.state == .pendingReview }.count
         let activeCount = states.filter { $0.state.participatesInSnapshot }.count
-        return Self(
+        var result = Self(
             automaticSyncEnabled: automaticSyncEnabled,
             lastResult: profile?.lastResult,
             pendingCount: pendingCount,
@@ -711,6 +761,8 @@ public struct AmiVoiceDictionarySyncStatus: Codable, Equatable, Sendable {
             ),
             softCapExceeded: activeCount >= AmiVoiceDictionarySyncPolicy.softEntryLimit
         )
+        result.manualIssueCode = profile?.manualIssueCode
+        return result
     }
 }
 
