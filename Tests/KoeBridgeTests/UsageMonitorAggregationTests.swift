@@ -5,6 +5,23 @@ import KoeBridgeCore
 @testable import KoeBridge
 
 @MainActor struct UsageMonitorAggregationTests {
+    @Test func modelCountsUseTheChartWindowAndKeepLegacySeparate() {
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        func sample(_ id: String?, _ tokens: Int, ago: Double = 0) -> GeminiTokenSample {
+            .init(at: at.addingTimeInterval(-ago),
+                  usage: .init(promptTokens: nil, responseTokens: nil, totalTokens: tokens), modelID: id)
+        }
+        let rows = [sample(nil, 2), sample(GeminiWire.modelID, 3), sample(GeminiWire.modelID, 5),
+                    sample(GeminiRecheckWire.modelID, 7), sample(GeminiWire.modelID, 100, ago: 1)]
+        let chart = UsageMonitorView.ChartTotals.aggregate(events: [], tokens: rows, scale: .hour,
+            calendar: Calendar(identifier: .gregorian), start: at)
+        #expect(chart.totalTokens == 17 && chart.tokensByModel.count == 3)
+        #expect(chart.tokensByModel[GeminiWire.modelID] == 8)
+        #expect(chart.tokensByModel[GeminiRecheckWire.modelID] == 7)
+        #expect(chart.tokensByModel[rows[0].modelLabel] == 2)
+        #expect(chart.tokens.map(\.tokens) == [17])
+    }
+
     @Test func recentTotalsRoutesAmiVoiceIntoAmiVoiceBucketNeverApple() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let events = [

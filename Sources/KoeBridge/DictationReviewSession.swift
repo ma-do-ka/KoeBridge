@@ -87,7 +87,7 @@ import KoeBridgeCore
             guard !ended, !Task.isCancelled else { return originalText }
             usage.succeeded = true
             if let counters = checked.usage {
-                usage.tokens.append(GeminiTokenSample(at: Date(), usage: counters))
+                usage.tokens.append(GeminiTokenSample(at: Date(), usage: counters, modelID: GeminiRecheckWire.modelID))
             }
             let comparison = TextContextChecking.compare(original: originalText, candidate: checked.text,
                                                          textCheckEnabled: options.textContextCheckEnabled)
