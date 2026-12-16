@@ -539,6 +539,7 @@ import KoeBridgeEngines
     }
     @Published private(set) var lastMetrics = ""
     @Published private(set) var usedMode = ""
+    @Published var takeRecoveryIntent: TakeRecovery.Intent?
     private(set) var historyRevision: UInt64 = 0
     @Published private(set) var history: [TranscriptRecord] = [] { didSet { historyRevision &+= 1 } }
     @Published private(set) var historyProblem = ""
@@ -2701,6 +2702,16 @@ import KoeBridgeEngines
     }
 
     @discardableResult func copyRecord(_ record: TranscriptRecord) -> Bool { TextInsertion.copy(record.text) }
+    func recordRecoveryOutcome(_ outcome: DictationDelivery.Outcome, for row: TranscriptRecord) {
+        guard TakeRecovery.unique(row.id, in: history) == row else { return }
+        switch outcome.delivery {
+        case .verifiedInserted, .attemptedUnconfirmed, .partiallyDirect, .interruptedDelivery:
+            // Never downgrade an uncertain or partial result into a retryable entry.
+            historyStore.updateDelivery(row.id, to: outcome.delivery)
+        default: break
+        }
+    }
+
     func deleteRecord(_ id: UUID) {
         if replayRecordID == id { cancelReplay() }
         historyStore.delete(id); refreshRetainedAudio()

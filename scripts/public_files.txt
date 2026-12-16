@@ -80,6 +80,7 @@ Sources/KoeBridge/SettingsVocabularyManagement.swift
 Sources/KoeBridge/SettingsVoicePage.swift
 Sources/KoeBridge/StatusPopoverView.swift
 Sources/KoeBridge/SystemAudioCapture.swift
+Sources/KoeBridge/TakeRecoveryView.swift
 Sources/KoeBridge/TakeStreamingContext.swift
 Sources/KoeBridge/TextInsertion.swift
 Sources/KoeBridge/UsageMonitorView.swift
@@ -161,6 +162,7 @@ Sources/KoeBridgeCore/SourceUpdateCommand.swift
 Sources/KoeBridgeCore/SpeechAdmissionBuffer.swift
 Sources/KoeBridgeCore/SpeechVerification.swift
 Sources/KoeBridgeCore/StartupPreviewPolicy.swift
+Sources/KoeBridgeCore/TakeRecovery.swift
 Sources/KoeBridgeCore/TranscriptAssembler.swift
 Sources/KoeBridgeCore/TranscriptHistoryStore.swift
 Sources/KoeBridgeCore/TranscriptRecovery.swift
@@ -313,6 +315,7 @@ Tests/KoeBridgeCoreTests/SnippetExpanderTests.swift
 Tests/KoeBridgeCoreTests/SourceUpdateCommandTests.swift
 Tests/KoeBridgeCoreTests/StartupPreviewPolicyTests.swift
 Tests/KoeBridgeCoreTests/StressTests.swift
+Tests/KoeBridgeCoreTests/TakeRecoveryTests.swift
 Tests/KoeBridgeCoreTests/TranscriptRecoveryTests.swift
 Tests/KoeBridgeCoreTests/TranscriptReviewTests.swift
 Tests/KoeBridgeCoreTests/TranscriptionOptionsTests.swift
