@@ -2652,6 +2652,7 @@ import KoeBridgeEngines
             case .endedBeforeAudio: return "apple.ended_before_audio"
             }
         }
+        if error is LocalFinalizationHold { return "apple.unconfirmed_tail" }
         if error is CancellationError { return "cancelled" }
         return "other"
     }
@@ -2748,6 +2749,7 @@ import KoeBridgeEngines
         switch error {
         case let error as AppError: description = error.errorDescription
         case let error as AppleLocalTranscriber.LocalError: description = error.errorDescription
+        case let error as LocalFinalizationHold: description = error.errorDescription
         case let error as GeminiLiveConnection.ConnectionError: description = error.errorDescription
         case let error as AmiVoiceWebSocketConnection.ConnectionError: description = error.errorDescription
         case let error as AmiVoiceProviderError: description = error.errorDescription

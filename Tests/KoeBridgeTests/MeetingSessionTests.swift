@@ -57,6 +57,13 @@ import KoeBridgeEngines
         }
     }
 
+    @Test func unconfirmedTailKeepsReasonAndDiagnosticCategory() {
+        let error = LocalFinalizationHold.unconfirmedTail
+        #expect(VoiceController.userFacingFailure(error, operation: "音声認識") == "末尾が未確定のため、自動入力を中止しました")
+        #expect(VoiceController.userFacingFailure(error, operation: "再文字起こし") == "末尾が未確定のため、自動入力を中止しました")
+        #expect(VoiceController.failureCategory(error) == "apple.unconfirmed_tail")
+    }
+
     @Test func replayPersistsLabeledAlternateOnlyForCurrentAsset() async throws {
         for scenario in ["partial", "final", "removed", "error", "unsaved"] {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
