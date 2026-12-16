@@ -32,6 +32,27 @@ final class MatchedBenchmarkTests: XCTestCase {
         }
     }
 
+    func testMatchingInvalidRecordedPCMFieldsAreExcluded() {
+        let invalidDigests = [
+            String(repeating: "a", count: 63),
+            String(repeating: "a", count: 65),
+            String(repeating: "g", count: 64),
+            " " + String(repeating: "a", count: 64),
+            "sha256:" + String(repeating: "a", count: 64)
+        ]
+        for digest in invalidDigests {
+            let row = sample(digest: digest)
+            let result = Bench.summarize(ids: ["a"], left: [row], right: [row])
+            XCTAssertEqual(result.unverifiedPCM, 1)
+            XCTAssertEqual(result.eligible, 0)
+        }
+
+        let row = sample(bytes: -2)
+        let result = Bench.summarize(ids: ["a"], left: [row], right: [row])
+        XCTAssertEqual(result.unverifiedPCM, 1)
+        XCTAssertEqual(result.eligible, 0)
+    }
+
     func testIndependentDenominatorsAndSymmetry() {
         let left = [sample(cer: nil), sample("b", cer: 0, latency: .nan), sample("c", cer: 1.2, latency: 80),
                     sample("d", cer: .infinity, latency: -2)]
