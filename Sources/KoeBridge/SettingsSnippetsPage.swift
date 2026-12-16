@@ -43,6 +43,9 @@ struct SettingsSnippetsPage: View {
                     Text("例：「メール締め」と言うと署名入りの定型文が入ります。")
                         .foregroundStyle(.secondary)
                 }
+                if controller.snippetsStore.state != .corrupt {
+                    SnippetDryRunView(rules: controller.snippets)
+                }
                 ForEach($controller.snippets) { $rule in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
