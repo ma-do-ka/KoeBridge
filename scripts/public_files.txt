@@ -88,6 +88,7 @@ Sources/KoeBridge/SupportSnapshotView.swift
 Sources/KoeBridge/SystemAudioCapture.swift
 Sources/KoeBridge/TakeRecoveryView.swift
 Sources/KoeBridge/TakeStreamingContext.swift
+Sources/KoeBridge/TermCandidateTrialView.swift
 Sources/KoeBridge/TextInsertion.swift
 Sources/KoeBridge/UsageMonitorView.swift
 Sources/KoeBridge/VoiceController.swift
@@ -133,9 +134,11 @@ Sources/KoeBridgeCore/InsertionFocusPolicy.swift
 Sources/KoeBridgeCore/InsertionReceiptPolicy.swift
 Sources/KoeBridgeCore/JapaneseDictationSpacing.swift
 Sources/KoeBridgeCore/LearnedTerms.swift
+Sources/KoeBridgeCore/LiveComparisonLab.swift
 Sources/KoeBridgeCore/LocalDiagnostics.swift
 Sources/KoeBridgeCore/LocalRecognitionState.swift
 Sources/KoeBridgeCore/LoginItemRegistrationPolicy.swift
+Sources/KoeBridgeCore/MatchedBenchmark.swift
 Sources/KoeBridgeCore/MeetingShelf.swift
 Sources/KoeBridgeCore/MeetingTranscript.swift
 Sources/KoeBridgeCore/MicWarmPolicy.swift
@@ -178,6 +181,7 @@ Sources/KoeBridgeCore/SpeechVerification.swift
 Sources/KoeBridgeCore/StartupPreviewPolicy.swift
 Sources/KoeBridgeCore/SupportSnapshot.swift
 Sources/KoeBridgeCore/TakeRecovery.swift
+Sources/KoeBridgeCore/TermCandidateTrial.swift
 Sources/KoeBridgeCore/TranscriptAssembler.swift
 Sources/KoeBridgeCore/TranscriptHistoryStore.swift
 Sources/KoeBridgeCore/TranscriptRecovery.swift
@@ -299,9 +303,11 @@ Tests/KoeBridgeCoreTests/InputReceiptObservationTests.swift
 Tests/KoeBridgeCoreTests/InsertionReceiptPolicyTests.swift
 Tests/KoeBridgeCoreTests/InsertionSafetyTests.swift
 Tests/KoeBridgeCoreTests/LearnedTermsTests.swift
+Tests/KoeBridgeCoreTests/LiveComparisonLabTests.swift
 Tests/KoeBridgeCoreTests/LocalDiagnosticsTests.swift
 Tests/KoeBridgeCoreTests/LocalRecognitionStateTests.swift
 Tests/KoeBridgeCoreTests/LoginItemRegistrationPolicyTests.swift
+Tests/KoeBridgeCoreTests/MatchedBenchmarkTests.swift
 Tests/KoeBridgeCoreTests/MeetingRetentionTests.swift
 Tests/KoeBridgeCoreTests/MeetingShelfTests.swift
 Tests/KoeBridgeCoreTests/MicWarmPolicyTests.swift
@@ -340,6 +346,7 @@ Tests/KoeBridgeCoreTests/StartupPreviewPolicyTests.swift
 Tests/KoeBridgeCoreTests/StressTests.swift
 Tests/KoeBridgeCoreTests/SupportSnapshotTests.swift
 Tests/KoeBridgeCoreTests/TakeRecoveryTests.swift
+Tests/KoeBridgeCoreTests/TermCandidateTrialTests.swift
 Tests/KoeBridgeCoreTests/TranscriptRecoveryTests.swift
 Tests/KoeBridgeCoreTests/TranscriptReviewTests.swift
 Tests/KoeBridgeCoreTests/TranscriptionOptionsTests.swift
@@ -431,6 +438,8 @@ scripts/prepare_signed_updates.sh
 scripts/public_files.txt
 scripts/publish_to_github.sh
 scripts/qa_a1_offline.py
+scripts/qa_a2_offline.py
+scripts/qa_b7_offline.py
 scripts/qa_b8_offline.py
 scripts/select_signing_identity.sh
 scripts/test_bench_generate_tts.py
