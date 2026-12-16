@@ -269,7 +269,9 @@ struct AmiVoiceDeleteAllSheet: View {
                         await MainActor.run {
                             running = false
                             guard outcomes.values.allSatisfy({ $0.kind == (enabled ? .success : .disabled) }) else {
-                                onDone("削除を完了できませんでした。辞書の状態を確認して再試行してください。")
+                                let warning = effectiveScope == .localAndServer
+                                    ? controller.amiVoiceVocabularyManagement.localDeletionWarning : nil
+                                onDone(warning ?? "削除を完了できませんでした。辞書の状態を確認して再試行してください。")
                                 dismiss()
                                 return
                             }
@@ -440,6 +442,12 @@ struct AmiVoiceVocabularyManagementSheet: View {
             Divider().padding(.vertical, 8)
             VStack(alignment: .leading, spacing: 8) {
                 guidanceBar(syncEnabled: syncEnabled)
+                if let warning = management.localDeletionWarning {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 AmiVoiceSyncStatusSection(
                     controller: controller,
                     onOpenManagement: { filter = .syncFailed },
@@ -525,7 +533,9 @@ struct AmiVoiceVocabularyManagementSheet: View {
                             switch outcome.kind {
                             case .success: toastMessage = copy.deleteToast(surface: row.entry.written)
                             case .disabled: toastMessage = copy.deleteToastSyncOff(surface: row.entry.written)
-                            default: toastMessage = "削除を完了できませんでした。辞書の状態を確認して再試行してください。"
+                            default:
+                                toastMessage = management.localDeletionWarning
+                                    ?? "削除を完了できませんでした。辞書の状態を確認して再試行してください。"
                             }
                         }
                     }

@@ -714,6 +714,23 @@ public struct AmiVoiceDictionarySyncStatus: Codable, Equatable, Sendable {
     }
 }
 
+/// Local, paired vocabulary deletion only. Never a remote receipt.
+public enum VocabularySaveReceipt: String, Sendable {
+    case noRecord, verified, notWritten, interrupted
+    case learnedOnly, entriesOnly, neitherVerified
+
+    public var warning: String? {
+        switch self {
+        case .noRecord, .verified: return nil
+        case .notWritten: return "削除を開始できませんでした。辞書と学習元の最新の内容を確認してください。"
+        case .interrupted: return "前回の削除結果は未確認です。辞書と学習元の両方を確認してください。"
+        case .learnedOnly: return "学習元の変更は確認できましたが、辞書への保存は未確認です。"
+        case .entriesOnly: return "辞書の変更は確認できましたが、学習元への保存は未確認です。"
+        case .neitherVerified: return "辞書と学習元の保存を確認できません。両方の内容を確認してください。"
+        }
+    }
+}
+
 public final class AmiVoiceDictionarySyncStore: @unchecked Sendable {
     public static let entriesKey = "amiVoiceDictionaryEntries"
     public static let profilesKey = "amiVoiceDictionaryProfiles"
@@ -765,6 +782,37 @@ public final class AmiVoiceDictionarySyncStore: @unchecked Sendable {
         return entriesStore.save(rows)
     }
 
+    static let vocabularyReceiptKey = "amiVoiceVocabularyDeleteReceiptV1"
+    private var currentDeleteReceipt: VocabularySaveReceipt = .noRecord
+
+    public var vocabularySaveReceipt: VocabularySaveReceipt {
+        lock.lock()
+        defer { lock.unlock() }
+        if currentDeleteReceipt != .noRecord { return currentDeleteReceipt }
+        guard let raw = defaults.object(forKey: Self.vocabularyReceiptKey) else { return .noRecord }
+        guard let text = raw as? String, let saved = VocabularySaveReceipt(rawValue: text) else {
+            return .interrupted
+        }
+        switch saved {
+        case .learnedOnly, .entriesOnly, .neitherVerified: return saved
+        default: return .interrupted // Only failures may survive a restart.
+        }
+    }
+
+    private func setDeleteReceiptLocked(_ receipt: VocabularySaveReceipt) -> Bool {
+        currentDeleteReceipt = receipt
+        if receipt == .verified {
+            defaults.removeObject(forKey: Self.vocabularyReceiptKey)
+            guard defaults.object(forKey: Self.vocabularyReceiptKey) == nil else {
+                currentDeleteReceipt = .interrupted
+                return false
+            }
+            return true
+        }
+        defaults.set(receipt.rawValue, forKey: Self.vocabularyReceiptKey)
+        return defaults.string(forKey: Self.vocabularyReceiptKey) == receipt.rawValue
+    }
+
     /// The dictionary and its learned source are separate defaults values.
     /// Validate and encode both under the writer lock before changing either.
     /// UserDefaults itself provides no cross-process transaction or fsync receipt.
@@ -775,11 +823,35 @@ public final class AmiVoiceDictionarySyncStore: @unchecked Sendable {
         let removedIDs = ids ?? Set(old.map(\.id))
         let remaining = old.filter { !removedIDs.contains($0.id) }
         let terms = learnedTerms.rows.filter { !removedIDs.contains($0.id) }
-        guard let rowData = entriesStore.prepareSave(remaining),
-              let termData = learnedTerms.prepareSave(terms) else { return false }
-        entriesStore.commitPrepared(remaining, data: rowData)
-        if terms.count != learnedTerms.rows.count { learnedTerms.commitPrepared(terms, data: termData) }
-        return true
+        guard !Task.isCancelled,
+              let rowData = entriesStore.prepareSave(remaining),
+              let termData = learnedTerms.prepareSave(terms) else {
+            if defaults.object(forKey: Self.vocabularyReceiptKey) == nil {
+                currentDeleteReceipt = .notWritten
+            }
+            return false
+        }
+
+        // Keep the visible row retryable if the second write fails. Never
+        // revert over a competing writer. No rows or identifiers in the receipt.
+        guard setDeleteReceiptLocked(.interrupted) else { return false }
+        let mustWriteTerms = terms.count != learnedTerms.rows.count
+        let termsReady = mustWriteTerms
+            ? learnedTerms.writeVocabularyAndVerify(data: termData)
+            : learnedTerms.checkVocabularySnapshot()
+        var entriesWritten = false
+        if termsReady && !Task.isCancelled {
+            entriesWritten = entriesStore.writeVocabularyAndVerify(data: rowData)
+        }
+        let termsOK = learnedTerms.checkVocabularySnapshot() && termsReady
+        let entriesOK = entriesStore.checkVocabularySnapshot() && entriesWritten
+        guard entriesOK && termsOK else {
+            let receipt: VocabularySaveReceipt = entriesOK ? .entriesOnly
+                : (termsOK && mustWriteTerms ? .learnedOnly : .neitherVerified)
+            _ = setDeleteReceiptLocked(receipt)
+            return false
+        }
+        return setDeleteReceiptLocked(.verified)
     }
 
     func removeVocabularyEntries(_ ids: Set<UUID>?) -> Bool {

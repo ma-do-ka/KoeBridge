@@ -2,7 +2,82 @@ import Foundation
 import Testing
 @testable import KoeBridgeCore
 
+private final class VocabularyWriteFixture: UserDefaults, @unchecked Sendable {
+    var dropped: String?
+    var corruptLearnedAfterEntries = false
+
+    override func set(_ value: Any?, forKey defaultName: String) {
+        if defaultName == dropped { return }
+        super.set(value, forKey: defaultName)
+        if corruptLearnedAfterEntries && defaultName == AmiVoiceDictionarySyncStore.entriesKey {
+            super.set("unreadable", forKey: "learnedTerms")
+        }
+    }
+}
+
 struct AmiVoiceVocabularyManagementTests {
+    @Test func deletionReadsBothStoresAndBlocksRemoteOnPartialWrite() async throws {
+        for enabled in [false, true] {
+            for mode in 0...4 {
+                let suite = "KoeBridge.LocalReceipt." + UUID().uuidString
+                let defaults = try #require(VocabularyWriteFixture(suiteName: suite))
+                defer { defaults.removePersistentDomain(forName: suite) }
+                let store = AmiVoiceDictionarySyncStore(defaults: defaults)
+                let term = LearnedTerm(term: "Fixture", originalFragment: "Fixture")
+                var learned = SettingsArray<LearnedTerm>("learnedTerms", defaults: defaults)
+                #expect(learned.save([term]))
+                #expect(store.saveEntries([AmiVoiceDictionaryEntry(id: term.id, written: "Fixture")]))
+                let transport = MockAmiVoiceDictionaryTransport()
+                let engine = AmiVoiceDictionarySyncEngine(
+                    store: store, transport: transport, apiKeyProvider: { "fixture-key" })
+                let management = AmiVoiceVocabularyManagement(
+                    store: store, engine: engine,
+                    monitor: AmiVoiceDictionarySyncMonitor(store: store, engine: engine),
+                    consentStore: AmiVoiceDictionarySyncConsentStore(defaults: defaults))
+                store.automaticSyncEnabled = enabled
+                switch mode {
+                case 1: defaults.dropped = "learnedTerms"
+                case 2: defaults.dropped = AmiVoiceDictionarySyncStore.entriesKey
+                case 3: defaults.corruptLearnedAfterEntries = true
+                case 4: defaults.dropped = AmiVoiceDictionarySyncStore.vocabularyReceiptKey
+                default: break
+                }
+                let result = await management.deleteEntry(id: term.id, for: key)
+                let reopened = AmiVoiceDictionarySyncStore(defaults: defaults)
+                if mode == 0 {
+                    #expect(result.kind == (enabled ? .success : .disabled))
+                    #expect(store.vocabularySaveReceipt == .verified)
+                    #expect(reopened.vocabularySaveReceipt == .noRecord)
+                    #expect(reopened.loadEntries().isEmpty)
+                    #expect(SettingsArray<LearnedTerm>("learnedTerms", defaults: defaults).rows.isEmpty)
+                } else {
+                    #expect(result.kind == .storeFailure)
+                    #expect(transport.calls.isEmpty)
+                    #expect(management.localDeletionWarning != nil)
+                    if mode == 1 { #expect(reopened.vocabularySaveReceipt == .neitherVerified) }
+                    if mode == 2 { #expect(reopened.vocabularySaveReceipt == .learnedOnly) }
+                    if mode == 3 { #expect(reopened.vocabularySaveReceipt == .entriesOnly) }
+                    if mode != 3 { #expect(reopened.loadEntries().count == 1) }
+                }
+            }
+        }
+    }
+
+    @Test func oldMissingAndUnreadableReceiptsDoNotImplySuccess() throws {
+        let suite = "KoeBridge.LocalReceipt." + UUID().uuidString
+        let (defaults, store, _, _, _, _) = try makeManagement(suite: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(store.vocabularySaveReceipt == .noRecord)
+        for raw in ["interrupted", "verified", "not-a-receipt"] {
+            defaults.set(raw, forKey: AmiVoiceDictionarySyncStore.vocabularyReceiptKey)
+            #expect(store.vocabularySaveReceipt == .interrupted)
+        }
+        defaults.set("unreadable", forKey: "learnedTerms")
+        #expect(!store.removeVocabularyEntries(nil))
+        #expect(defaults.string(forKey: "learnedTerms") == "unreadable")
+        #expect(store.vocabularySaveReceipt == .interrupted)
+    }
+
     private func makeManagement(
         suite: String
     ) throws -> (
