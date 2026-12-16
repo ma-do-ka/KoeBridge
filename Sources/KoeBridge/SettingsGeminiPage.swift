@@ -94,6 +94,7 @@ struct SettingsGeminiPage: View {
                         }
                     }.padding(8)
                 } label: { Label("接続準備と言語・スタイル", systemImage: "waveform") }
+                LiveLabPanel()
                 GroupBox {
                     VStack(spacing: 0) {
                         SettingsRow("日本語の間の半角スペースを削除する",
@@ -178,6 +179,7 @@ struct SettingsGeminiPage: View {
                 } label: {
                     Label("Mac内の整理・音声の再照合と文脈", systemImage: "checkmark.shield")
                 }
+                TermCandidateTrialView()
                 GroupBox("翻訳") {
                     VStack(alignment: .leading, spacing: 10) {
                         Picker("翻訳の方向", selection: $controller.translationDirection) {
@@ -346,6 +348,58 @@ private struct LearnedTermEditor: View {
             }
         }
         .textFieldStyle(.roundedBorder).padding(20).frame(width: 420)
+    }
+}
+
+/// Independent of active takes and connection preferences; leaving the page resets it.
+private struct LiveLabPanel: View {
+    @State private var style: TranscriptionStyle = .verbatim
+    @State private var liveOne = false
+    @State private var result: LiveComparisonLab.Summary?
+    @State private var failed = false
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("合成データで受信処理を確認します。通信・録音・課金はなく、実際の認識モデルは3.5のままです。")
+                Picker("評価用スタイル", selection: $style) {
+                    ForEach(TranscriptionStyle.allCases) { entry in
+                        Text(entry.title).tag(entry)
+                    }
+                }
+                .pickerStyle(.menu)
+                Toggle("評価用にLive 1を選ぶ", isOn: $liveOne)
+                    .disabled(style == .readable)
+                    .accessibilityHint("逐語またはAIエージェント指示で選べます。通常の録音には反映しません")
+                if style == .readable {
+                    Text("「読みやすく」は3.5のみです。Live 1の評価には上の「評価用スタイル」で「逐語」か「AIエージェント指示」を選んでください。")
+                }
+                Button("合成データで確認") {
+                    do {
+                        result = try LiveComparisonLab.run(liveOne: liveOne, style: style)
+                        failed = false
+                    } catch {
+                        result = nil
+                        failed = true
+                    }
+                }
+                if let result {
+                    Text("\(result.model)｜確定 \(result.acceptedSegments)区間、重複 \(result.replaysIgnored)件を除外。未確定分と無音は確定せず、\(result.gapSeconds)秒の模擬中断後も継続。")
+                        .accessibilityAddTraits(.updatesFrequently)
+                } else if failed {
+                    Text("合成データを確認できません。評価をオフにし、3.5で再確認してください。")
+                } else {
+                    Text("未実行。認識精度・実際の応答時間・利用料金の比較ではありません。")
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+        } label: {
+            Label("オフライン評価", systemImage: "waveform")
+        }
+        .onChange(of: liveOne) { _, _ in result = nil; failed = false }
+        .onChange(of: style) { _, _ in liveOne = false; result = nil; failed = false }
     }
 }
 #endif

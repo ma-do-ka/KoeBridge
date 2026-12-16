@@ -159,6 +159,7 @@ private struct AppProfileFields: View {
                 .accessibilityLabel("プロファイル「\(profile.displayName)」の登録した用語を使う")
             ProfileOverridePicker(title: "開発・ITの用語を使う", selection: $profile.topicVocabularyEnabled)
                 .accessibilityLabel("プロファイル「\(profile.displayName)」の開発・ITの用語を使う")
+            ProfileTypingTrial(profile: $profile).id(profile.id)
             ProfileOverridePicker(title: "Mac内の句読点整理", selection: $profile.textContextCheckEnabled)
                 .accessibilityLabel("プロファイル「\(profile.displayName)」のMac内の句読点整理")
             ProfileOverridePicker(title: "音声の再チェック", selection: $profile.audioRecheckEnabled)

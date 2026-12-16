@@ -6,7 +6,184 @@ import KoeBridgeCore
 import KoeBridgeEngines
 @testable import KoeBridge
 
+/// Exercise the real state machine with synthetic segments, never a mic or API.
+@MainActor private final class TailFixture: LocalTranscribing {
+    private var state = LocalRecognitionState()
+    var transcript: String { state.transcript }
+    var onUpdate: ((RecognitionPreview) -> Void)?
+    let requiresSpeechAuthorization = false
+    var beforeFinish: (() -> Void)?
+    var finalized = false
+    var providerFailure = false
+    func start() async throws {
+        state.beginAuthorization()
+        state.beginRecognition()
+    }
+    func appendPCM16(_ data: Data) throws {
+        state.receiveSegment("AA", finalized: true)
+        state.receiveSegment("BB", finalized: finalized)
+    }
+    func appendRecoveryPCM(_ data: Data, range: Range<Int>) async throws { try appendPCM16(data) }
+    func endAudioAndAwaitFinal() async throws -> String {
+        state.endAudio()
+        state.analyzerFinished(.resultsEnded)
+        if providerFailure { state.receiveFailure("末尾が未確定のため、自動入力を中止しました") }
+        state.analyzerFinished(.finalizeSucceeded)
+        beforeFinish?()
+        if state.phase == .cancelled { throw CancellationError() }
+        if state.hasUnconfirmedTail { throw LocalFinalizationHold.unconfirmedTail }
+        guard state.isFinal else { throw VoiceController.AppError.connectionLost }
+        return state.transcript
+    }
+    func cancel() { state.cancel() }
+}
+
 @MainActor struct MeetingSessionTests {
+    @Test func unconfirmedDictationNeverBecomesSuccessfulOrDeliverable() async throws {
+        let local = TailFixture()
+        let take = DictationTake(preferred: .local, style: .verbatim, japaneseHint: true,
+                                 vocabulary: [], shouldPaste: true, options: .init())
+        take.appleAttempted = true
+        take.local = local
+        try await local.start()
+        try local.appendPCM16(Data([1, 0]))
+        do {
+            _ = try await take.finishLocalDictation(using: local)
+            Issue.record("Automatic delivery accepted a partial result")
+        } catch LocalFinalizationHold.unconfirmedTail {
+            #expect(take.successfulEngine == nil)
+            #expect(take.recoverableText == "AABB")
+            #expect(take.usageSamples(recognizedText: nil, cancelled: false).engines.first?.outcome == .failure)
+        }
+    }
+
+    @Test func unconfirmedTailKeepsReasonAndDiagnosticCategory() {
+        let error = LocalFinalizationHold.unconfirmedTail
+        #expect(VoiceController.userFacingFailure(error, operation: "音声認識") == "末尾が未確定のため、自動入力を中止しました")
+        #expect(VoiceController.userFacingFailure(error, operation: "再文字起こし") == "末尾が未確定のため、自動入力を中止しました")
+        #expect(VoiceController.failureCategory(error) == "apple.unconfirmed_tail")
+    }
+
+    @Test func replayPersistsLabeledAlternateOnlyForCurrentAsset() async throws {
+        for scenario in ["partial", "final", "removed", "error", "unsaved"] {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let file = folder.appendingPathComponent("history.json")
+            let audio = RetainedAudioStore(directory: folder.appendingPathComponent("audio"))
+            var store = TranscriptHistoryStore(fileURL: file)
+            store.remember("original", isPartial: false, delivery: .reviewRequired, engine: "fixture")
+            let source = try #require(store.entries.first)
+            audio.write(pcm: Data([1, 0]), record: source, history: &store)
+            let read = try audio.prepareRead(source.id, history: &store)
+            let fixture = TailFixture()
+            fixture.finalized = scenario == "final"
+            fixture.providerFailure = scenario == "error"
+            var available = true
+            if scenario == "removed" { fixture.beforeFinish = { available = false } }
+            let replay = HistoryReplaySession()
+            // replay() schedules a weak capture; keep its owner until cleanup.
+            defer { withExtendedLifetime(replay) {} }
+            var status = ""
+            var appends = 0
+            await withCheckedContinuation { done in
+                replay.replay(engine: .local, started: {}, collaborators: {
+                    .init(prepareRead: { (read, 0) },
+                          handleReadFailure: { _, _ in Issue.record("Synthetic read failed") },
+                          hasAsset: { _ in available }, updateRetention: { _ in },
+                          makeLocal: { fixture }, loadKey: { _ in nil }, vocabulary: { [] },
+                          style: { .verbatim }, japaneseHint: { true },
+                          makeAmiVoice: { _ in fatalError("Not a remote test") },
+                          recordExists: { true }, append: { alternate in
+                            appends += 1
+                            guard scenario != "unsaved" else { return false }
+                            return store.appendRetranscription(source.id, result: alternate)
+                          }, setRecordID: { _ in done.resume() }, setStatus: { status = $0 })
+                })
+            }
+            let saved = try #require(TranscriptHistoryStore(fileURL: file).entries.first)
+            #expect(saved.text == "original" && saved.delivery == .reviewRequired)
+            #expect(saved.audioAsset != nil)
+            if scenario == "removed" || scenario == "error" {
+                #expect(appends == 0 && saved.retranscriptions.isEmpty)
+            } else if scenario == "unsaved" {
+                #expect(appends == 1 && saved.retranscriptions.isEmpty)
+                #expect(status.contains("未保存") && status.contains("未確定"))
+            } else {
+                #expect(appends == 1 && saved.retranscriptions.count == 1)
+                let alt = try #require(saved.retranscriptions.first)
+                #expect(alt.text == "AABB")
+                #expect(alt.engine.contains("要確認") == (scenario == "partial"))
+                #expect(status.contains("未確定") == (scenario == "partial"))
+            }
+        }
+    }
+
+    @Test func unconfirmedMeetingRollsIntoNextChunkAndPersistsPartial() async throws {
+        for target in [MeetingTranscript.Source.microphone, .system] {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let file = folder.appendingPathComponent("history.json")
+            var store = TranscriptHistoryStore(fileURL: file)
+            let session = MeetingSession(engine: .local, vocabulary: [], style: .verbatim,
+                japaneseHint: false, apiKey: nil, microphoneUID: "")
+            #expect(MeetingSession.chunkDurationSeconds(for: .local) == 50)
+            let (wait, release) = AsyncStream<Void>.makeStream()
+            var count = 0
+            var events: [EngineUsageSample] = []
+            session.onUsage = { event, _ in events.append(event) }
+            await withCheckedContinuation { done in
+                session.onFinished = { text, partial in
+                    _ = session.save(text, partial: partial, to: &store)
+                    done.resume()
+                }
+                session.start { chunk, source in
+                    guard source == target else {
+                        // A real stop cancels a preparing source; a failed
+                        // target also closes this gate before propagating.
+                        for await _ in wait { break }
+                        if !session.stopping { session.stop() }
+                        chunk.finalText = ""
+                        return
+                    }
+                    count += 1
+                    defer {
+                        if count >= 2 || chunk.finalText == nil || chunk.failed { release.finish() }
+                    }
+                    let local = TailFixture()
+                    local.finalized = count == 2
+                    chunk.local = local
+                    try await local.start()
+                    try local.appendPCM16(Data([1, 0]))
+                    chunk.localProcessedBytes = 2
+                    chunk.worker = Task { try await chunk.finishLocalForMeeting() }
+                    chunk.finalText = try await chunk.worker?.value
+                    if count >= 2 { session.stop() }
+                }
+            }
+            let record = try #require(TranscriptHistoryStore(fileURL: file).entries.first)
+            #expect(count == 2 && record.isPartial && record.delivery == .recognitionInterrupted)
+            #expect(record.text.contains("【末尾未確定・要確認】AABB"))
+            #expect(record.text.components(separatedBy: "AABB").count == 3)
+            #expect(!record.text.contains("停止しました"))
+            #expect(events.filter { $0.audioSeconds > 0 }.map(\.outcome) == [.failure, .success])
+        }
+    }
+
+    @Test func genericFailureCannotMasqueradeAsReviewableTail() async throws {
+        let chunk = MeetingSession.Chunk()
+        let local = TailFixture()
+        local.providerFailure = true
+        chunk.local = local
+        try await local.start()
+        try local.appendPCM16(Data([1, 0]))
+        do {
+            _ = try await chunk.finishLocalForMeeting()
+            Issue.record("Provider failure was downgraded")
+        } catch VoiceController.AppError.connectionLost {
+            #expect(!chunk.requiresReview)
+        }
+    }
+
     @Test func collisionDistinguishesConnectedDevicesWithoutOfferingAmbiguousSelections() {
         let first = MicrophoneDeviceOption(uid: "shared", name: "first", deviceID: 1)
         let second = MicrophoneDeviceOption(uid: "shared", name: "second", deviceID: 2)

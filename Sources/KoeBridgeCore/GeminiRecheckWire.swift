@@ -3,7 +3,8 @@ import Foundation
 /// Optional, one-shot recognition of the same recording. Uses Google's
 /// documented generateContent transcription schema, without a system prompt.
 public enum GeminiRecheckWire {
-    public static let endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-transcribe:generateContent"
+    public static let modelID = "gemini-3.5-transcribe"
+    public static let endpoint = "https://generativelanguage.googleapis.com/v1beta/models/\(modelID):generateContent"
     // Keep base64 + JSON below the documented inline request limit. Large
     // recordings retain their first confirmed result instead of being truncated.
     public static let maximumPCMBytes = 14_000_000

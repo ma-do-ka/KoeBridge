@@ -3,6 +3,29 @@ import Testing
 @testable import KoeBridgeCore
 
 struct UsageMonitorTests {
+    @Test func taggedTokensPreserveOldRowsAndWireIdentities() throws {
+        let at = Date()
+        let usage = GeminiTokenUsage(promptTokens: 3, responseTokens: 2, totalTokens: 5)
+        let legacy = GeminiTokenSample(at: at, usage: usage)
+        let data = try JSONEncoder().encode(legacy)
+        let raw = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(raw["modelID"] == nil)
+        #expect(try JSONDecoder().decode(GeminiTokenSample.self, from: data).modelID == nil)
+        #expect(GeminiRecheckWire.endpoint == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-transcribe:generateContent")
+        #expect(GeminiWire.modelID != GeminiRecheckWire.modelID)
+        let fileURL = file()
+        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
+        var store = try UsageMonitorArchive(fileURL: fileURL)
+        let samples = [legacy, GeminiTokenSample(at: at, usage: usage, modelID: GeminiWire.modelID),
+                       GeminiTokenSample(at: at, usage: usage, modelID: GeminiRecheckWire.modelID)]
+        try store.append(engineEvents: [], tokenEvents: samples, now: at)
+        let reloaded = try UsageMonitorArchive(fileURL: fileURL)
+        #expect(reloaded.tokenEvents.count == samples.count)
+        for sample in samples { #expect(reloaded.tokenEvents.contains(sample)) }
+        let unknown = GeminiTokenSample(at: at, usage: usage, modelID: GeminiWire.modelID + " ")
+        #expect(unknown.modelID == nil && unknown.modelLabel == legacy.modelLabel)
+    }
+
     @Test func savesInExistingDirectoryWithPrivateFilePermissions() throws {
         let url = file()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

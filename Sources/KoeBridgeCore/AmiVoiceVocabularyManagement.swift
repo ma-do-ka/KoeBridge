@@ -283,6 +283,10 @@ public final class AmiVoiceVocabularyManagement: @unchecked Sendable {
 
     // MARK: - Display surfaces
 
+    public var localDeletionWarning: String? {
+        store.vocabularySaveReceipt.warning
+    }
+
     /// Entries with their per-profile engine state and B-3 record. Rows that
     /// have no state for `key` are kept for `.all` so foreign-profile entries
     /// are still visible; the filters never match them.
@@ -732,6 +736,14 @@ public final class AmiVoiceVocabularyManagement: @unchecked Sendable {
     }
 
     // MARK: - Sync triggers and rollback
+
+    public func hasInterruptedSync(for key: AmiVoiceDictionaryProfileKey) -> Bool {
+        store.showsInterruptedReflection(key)
+    }
+
+    public func resumeInterruptedSync(for key: AmiVoiceDictionaryProfileKey) async -> AmiVoiceDictionarySyncOutcome {
+        await engine.resumeInterruptedSync(for: key)
+    }
 
     public func syncNow(for key: AmiVoiceDictionaryProfileKey) async -> AmiVoiceDictionarySyncOutcome {
         await engine.syncNow(for: key, trigger: .userAction)

@@ -75,13 +75,17 @@ private struct SettingsControlFocus: ViewModifier {
     let ids: [String]
     @Environment(\.settingsFocusRequest) private var request
     @FocusState private var focused: Bool
+    @AccessibilityFocusState private var spokenFocus: Bool
     func body(content: Content) -> some View {
         content.focused($focused)
+            .accessibilityFocused($spokenFocus)
             .task(id: request) {
                 guard let request, ids.contains(request.id) else { return }
                 do {
                     try await Task.sleep(for: .milliseconds(240))
+                    guard !Task.isCancelled else { return }
                     focused = true
+                    spokenFocus = true
                 } catch { }
             }
     }

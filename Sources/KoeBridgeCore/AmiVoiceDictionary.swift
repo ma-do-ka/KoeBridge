@@ -386,6 +386,47 @@ public enum AmiVoiceDictionaryTransportError: Error, Equatable, Sendable {
     case limitExceeded
     case temporary(AmiVoiceDictionaryTemporaryFailure)
     case malformedResponse
+    case unclassified
+
+    static func classify(_ error: Error) -> Self {
+        if let typed = error as? Self { return typed }
+        if error is CancellationError { return .temporary(.cancelled) }
+        if error is DecodingError { return .malformedResponse }
+        if error is EncodingError { return .invalidRequest }
+        guard let urlError = error as? URLError else { return .unclassified }
+        switch urlError.code {
+        case .cancelled: return .temporary(.cancelled)
+        case .timedOut: return .temporary(.timeout)
+        case .badURL, .unsupportedURL: return .invalidRequest
+        case .cannotParseResponse, .cannotDecodeContentData, .cannotDecodeRawData, .badServerResponse:
+            return .malformedResponse
+        case .networkConnectionLost, .notConnectedToInternet, .cannotFindHost,
+             .cannotConnectToHost, .dnsLookupFailed, .internationalRoamingOff, .dataNotAllowed:
+            return .temporary(.network)
+        default: return .unclassified
+        }
+    }
+
+    /// A POST entry rejection is handled by the existing isolation path.
+    /// A rejected GET is not evidence against any local dictionary row.
+    var manualIssue: AmiVoiceDictionaryManualIssue? {
+        switch self {
+        case .temporary(.cancelled): return .cancelled
+        case .temporary(.unexpectedStatus(_)): return .unexpectedStatus
+        case .invalidRequest: return .invalidRequest
+        case .malformedResponse: return .malformedResponse
+        case .limitExceeded: return .requestTooLarge
+        case .entryValidation(_): return .rejectedRead
+        case .unclassified: return .unclassified
+        case .authentication, .profileMissing, .temporary(.network),
+             .temporary(.timeout), .temporary(.serverStatus(_)): return nil
+        }
+    }
+}
+
+public enum AmiVoiceDictionaryManualIssue: String, Sendable {
+    case cancelled, invalidRequest, malformedResponse, requestTooLarge
+    case rejectedRead, unexpectedStatus, unclassified
 }
 
 public protocol AmiVoiceDictionaryTransport: Sendable {
@@ -550,15 +591,8 @@ public struct AmiVoiceDictionaryAPIClient: AmiVoiceDictionaryTransport {
             let (data, response) = try await perform(request)
             try Self.throwIfError(response: response, data: data)
             return data
-        } catch let error as AmiVoiceDictionaryTransportError {
-            throw error
-        } catch let error as URLError {
-            if error.code == .timedOut { throw AmiVoiceDictionaryTransportError.temporary(.timeout) }
-            if error.code == .cancelled { throw AmiVoiceDictionaryTransportError.temporary(.cancelled) }
-            throw AmiVoiceDictionaryTransportError.temporary(.network)
         } catch {
-            if error is CancellationError { throw AmiVoiceDictionaryTransportError.temporary(.cancelled) }
-            throw AmiVoiceDictionaryTransportError.temporary(.network)
+            throw AmiVoiceDictionaryTransportError.classify(error)
         }
     }
 
@@ -574,7 +608,15 @@ public struct AmiVoiceDictionaryAPIClient: AmiVoiceDictionaryTransport {
         guard !(200..<300).contains(response.statusCode) else { return }
         switch response.statusCode {
         case 400, 422:
-            throw AmiVoiceDictionaryTransportError.entryValidation(parseEntryRejection(from: data))
+            // Do not quarantine an arbitrary word for an unrelated 400/422.
+            guard let rejection = parseEntryRejection(from: data),
+                  rejection.field != .unknown, let value = rejection.value,
+                  !value.trimmingCharacters(
+                    in: .whitespacesAndNewlines.union(.controlCharacters)
+                  ).isEmpty else {
+                throw AmiVoiceDictionaryTransportError.invalidRequest
+            }
+            throw AmiVoiceDictionaryTransportError.entryValidation(rejection)
         case 401, 403:
             throw AmiVoiceDictionaryTransportError.authentication
         case 404:
@@ -620,6 +662,9 @@ public struct AmiVoiceDictionaryProfile: Codable, Equatable, Sendable {
     public var consecutiveTemporaryFailures: Int
     public var backoffUntil: Date?
     public var authenticationBlocked: Bool
+    // Optional raw code keeps old profiles decodable in both directions.
+    // Never persist server text or an entry value here.
+    var manualIssueCode: String? = nil
 
     public init(
         key: AmiVoiceDictionaryProfileKey,
@@ -655,6 +700,11 @@ public struct AmiVoiceDictionarySyncStatus: Codable, Equatable, Sendable {
     public var backoffUntil: Date?
     public var activeProfileID: String?
     public var softCapExceeded: Bool
+    private var manualIssueCode: String? = nil
+    public var manualIssue: AmiVoiceDictionaryManualIssue? {
+        guard lastResult == .temporaryFailure, lastErrorClass == .unknown else { return nil }
+        return manualIssueCode.flatMap { AmiVoiceDictionaryManualIssue(rawValue: $0) } ?? .unclassified
+    }
 
     public init(
         automaticSyncEnabled: Bool,
@@ -694,7 +744,7 @@ public struct AmiVoiceDictionarySyncStatus: Codable, Equatable, Sendable {
         let quarantinedCount = states.filter { $0.state == .syncFailed }.count
         let pendingReviewCount = states.filter { $0.state == .pendingReview }.count
         let activeCount = states.filter { $0.state.participatesInSnapshot }.count
-        return Self(
+        var result = Self(
             automaticSyncEnabled: automaticSyncEnabled,
             lastResult: profile?.lastResult,
             pendingCount: pendingCount,
@@ -711,6 +761,25 @@ public struct AmiVoiceDictionarySyncStatus: Codable, Equatable, Sendable {
             ),
             softCapExceeded: activeCount >= AmiVoiceDictionarySyncPolicy.softEntryLimit
         )
+        result.manualIssueCode = profile?.manualIssueCode
+        return result
+    }
+}
+
+/// Local, paired vocabulary deletion only. Never a remote receipt.
+public enum VocabularySaveReceipt: String, Sendable {
+    case noRecord, verified, notWritten, interrupted
+    case learnedOnly, entriesOnly, neitherVerified
+
+    public var warning: String? {
+        switch self {
+        case .noRecord, .verified: return nil
+        case .notWritten: return "削除を開始できませんでした。辞書と学習元の最新の内容を確認してください。"
+        case .interrupted: return "前回の削除結果は未確認です。辞書と学習元の両方を確認してください。"
+        case .learnedOnly: return "学習元の変更は確認できましたが、辞書への保存は未確認です。"
+        case .entriesOnly: return "辞書の変更は確認できましたが、学習元への保存は未確認です。"
+        case .neitherVerified: return "辞書と学習元の保存を確認できません。両方の内容を確認してください。"
+        }
     }
 }
 
@@ -725,6 +794,7 @@ public final class AmiVoiceDictionarySyncStore: @unchecked Sendable {
     private let defaults: UserDefaults
     private let lock = NSLock()
     private var entriesStore: SettingsArray<AmiVoiceDictionaryEntry>
+    private var activeReflections: [AmiVoiceDictionaryProfileKey: UInt64] = [:]
     private var profilesStore: SettingsArray<AmiVoiceDictionaryProfile>
     private var snapshotsStore: SettingsArray<AmiVoiceDictionarySyncSnapshot>
     private var monitoringStore: SettingsArray<AmiVoiceDictionaryMonitoringRecord>
@@ -765,6 +835,37 @@ public final class AmiVoiceDictionarySyncStore: @unchecked Sendable {
         return entriesStore.save(rows)
     }
 
+    static let vocabularyReceiptKey = "amiVoiceVocabularyDeleteReceiptV1"
+    private var currentDeleteReceipt: VocabularySaveReceipt = .noRecord
+
+    public var vocabularySaveReceipt: VocabularySaveReceipt {
+        lock.lock()
+        defer { lock.unlock() }
+        if currentDeleteReceipt != .noRecord { return currentDeleteReceipt }
+        guard let raw = defaults.object(forKey: Self.vocabularyReceiptKey) else { return .noRecord }
+        guard let text = raw as? String, let saved = VocabularySaveReceipt(rawValue: text) else {
+            return .interrupted
+        }
+        switch saved {
+        case .learnedOnly, .entriesOnly, .neitherVerified: return saved
+        default: return .interrupted // Only failures may survive a restart.
+        }
+    }
+
+    private func setDeleteReceiptLocked(_ receipt: VocabularySaveReceipt) -> Bool {
+        currentDeleteReceipt = receipt
+        if receipt == .verified {
+            defaults.removeObject(forKey: Self.vocabularyReceiptKey)
+            guard defaults.object(forKey: Self.vocabularyReceiptKey) == nil else {
+                currentDeleteReceipt = .interrupted
+                return false
+            }
+            return true
+        }
+        defaults.set(receipt.rawValue, forKey: Self.vocabularyReceiptKey)
+        return defaults.string(forKey: Self.vocabularyReceiptKey) == receipt.rawValue
+    }
+
     /// The dictionary and its learned source are separate defaults values.
     /// Validate and encode both under the writer lock before changing either.
     /// UserDefaults itself provides no cross-process transaction or fsync receipt.
@@ -775,11 +876,35 @@ public final class AmiVoiceDictionarySyncStore: @unchecked Sendable {
         let removedIDs = ids ?? Set(old.map(\.id))
         let remaining = old.filter { !removedIDs.contains($0.id) }
         let terms = learnedTerms.rows.filter { !removedIDs.contains($0.id) }
-        guard let rowData = entriesStore.prepareSave(remaining),
-              let termData = learnedTerms.prepareSave(terms) else { return false }
-        entriesStore.commitPrepared(remaining, data: rowData)
-        if terms.count != learnedTerms.rows.count { learnedTerms.commitPrepared(terms, data: termData) }
-        return true
+        guard !Task.isCancelled,
+              let rowData = entriesStore.prepareSave(remaining),
+              let termData = learnedTerms.prepareSave(terms) else {
+            if defaults.object(forKey: Self.vocabularyReceiptKey) == nil {
+                currentDeleteReceipt = .notWritten
+            }
+            return false
+        }
+
+        // Keep the visible row retryable if the second write fails. Never
+        // revert over a competing writer. No rows or identifiers in the receipt.
+        guard setDeleteReceiptLocked(.interrupted) else { return false }
+        let mustWriteTerms = terms.count != learnedTerms.rows.count
+        let termsReady = mustWriteTerms
+            ? learnedTerms.writeVocabularyAndVerify(data: termData)
+            : learnedTerms.checkVocabularySnapshot()
+        var entriesWritten = false
+        if termsReady && !Task.isCancelled {
+            entriesWritten = entriesStore.writeVocabularyAndVerify(data: rowData)
+        }
+        let termsOK = learnedTerms.checkVocabularySnapshot() && termsReady
+        let entriesOK = entriesStore.checkVocabularySnapshot() && entriesWritten
+        guard entriesOK && termsOK else {
+            let receipt: VocabularySaveReceipt = entriesOK ? .entriesOnly
+                : (termsOK && mustWriteTerms ? .learnedOnly : .neitherVerified)
+            _ = setDeleteReceiptLocked(receipt)
+            return false
+        }
+        return setDeleteReceiptLocked(.verified)
     }
 
     func removeVocabularyEntries(_ ids: Set<UUID>?) -> Bool {
@@ -941,5 +1066,90 @@ public enum AmiVoiceDictionarySyncPolicy {
         let exponent = min(clampedCount - 1, 7)
         let multiplier = pow(2.0, Double(exponent))
         return min(temporaryFailureMaximumBackoff, temporaryFailureBaseBackoff * multiplier)
+    }
+}
+
+// The only new persisted value is an opaque generation number per engine/rate.
+// Read-after-write is not a cross-process transaction or an fsync guarantee.
+extension AmiVoiceDictionarySyncStore {
+    static func reflectionKey(_ key: AmiVoiceDictionaryProfileKey) -> String {
+        "amiVoiceUnverifiedOverwriteV1." + key.storageKey
+    }
+
+    private func reflectionLocked(_ key: AmiVoiceDictionaryProfileKey) -> UInt64? {
+        guard let raw = defaults.object(forKey: Self.reflectionKey(key)) else { return nil }
+        guard let text = raw as? String, let value = UInt64(text), text == String(value) else {
+            return 0 // A malformed receipt must not silently allow another overwrite.
+        }
+        return value
+    }
+
+    func pendingReflection(_ key: AmiVoiceDictionaryProfileKey) -> UInt64? {
+        lock.lock()
+        defer { lock.unlock() }
+        return reflectionLocked(key)
+    }
+
+    func showsInterruptedReflection(_ key: AmiVoiceDictionaryProfileKey) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return reflectionLocked(key) != nil && activeReflections[key] == nil
+    }
+
+    var currentSyncConsent: AmiVoiceDictionarySyncConsent? {
+        AmiVoiceDictionarySyncConsentStore(defaults: defaults).recordedConsent
+    }
+
+    func currentDictionaryMatches(
+        _ rows: [AmiVoiceDictionaryEntry], profile: AmiVoiceDictionaryProfile
+    ) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let current = SettingsArray<AmiVoiceDictionaryEntry>(Self.entriesKey, defaults: defaults)
+        let profiles = SettingsArray<AmiVoiceDictionaryProfile>(Self.profilesKey, defaults: defaults)
+        let owners = profiles.rows.filter { $0.key == profile.key }
+        // Compare persisted values to the canonical writer, including any
+        // normalized optional diagnostics, not the pre-normalization input.
+        return current.state != .corrupt && current.rows == rows
+            && profiles.rows == profilesStore.rows && owners.count == 1
+            && owners.first?.profileID == profile.profileID
+            && owners.first?.lastSyncAt == profile.lastSyncAt
+    }
+
+    func beginReflection(_ key: AmiVoiceDictionaryProfileKey, replacing prior: UInt64?) -> UInt64? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard defaults.bool(forKey: Self.automaticSyncEnabledKey),
+              activeReflections[key] == nil, prior != 0, reflectionLocked(key) == prior else { return nil }
+        var next = UInt64.random(in: 1...UInt64.max)
+        if next == prior { next = next == UInt64.max ? 1 : next + 1 }
+        defaults.set(String(next), forKey: Self.reflectionKey(key))
+        guard reflectionLocked(key) == next else { return nil }
+        activeReflections[key] = next
+        return next
+    }
+
+    func releaseReflection(_ key: AmiVoiceDictionaryProfileKey, ownedBy token: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        if activeReflections[key] == token { activeReflections[key] = nil }
+    }
+
+    func ownsReflection(_ key: AmiVoiceDictionaryProfileKey, token: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeReflections[key] == token && reflectionLocked(key) == token
+    }
+
+    func resolveReflection(
+        _ key: AmiVoiceDictionaryProfileKey, ownedBy token: UInt64,
+        confirmedEntryRejection: Bool = false
+    ) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard confirmedEntryRejection || defaults.bool(forKey: Self.automaticSyncEnabledKey),
+              activeReflections[key] == token, reflectionLocked(key) == token else { return false }
+        defaults.removeObject(forKey: Self.reflectionKey(key))
+        return reflectionLocked(key) == nil
     }
 }

@@ -6,9 +6,12 @@ import KoeBridgeCore
 struct HistoryView: View {
     @ObservedObject var controller: VoiceController
     @State private var selectedID: UUID?
+    @State private var showRecovery = false
     @State private var confirmDeleteAll = false
     @State private var query = ""
+    @State private var copyDraft: TranscriptRecord?
     @State private var learningRecord: TranscriptRecord?
+    @State private var showMeetings = false
 
     private struct SearchKey: Equatable {
         let revision: UInt64
@@ -45,6 +48,8 @@ struct HistoryView: View {
                      : "保存した文章：\(controller.savedHistoryCount) / \(RecentTranscriptArchive.maximumRecords)件")
                     .font(.headline)
                 Spacer()
+                Button("会議…") { showMeetings = true }
+                    .accessibilityLabel("会議の検索・書き出し・再開")
                 Text("直近\(RecentTranscriptArchive.maximumRecords)件を保存。音声保存は個別設定・APIキーは履歴に保存しません")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -182,6 +187,8 @@ struct HistoryView: View {
                             }
                             HStack {
                                 Spacer()
+                                Button { copyDraft = selected } label: { Image(systemName: "square.and.pencil") }
+                                    .accessibilityLabel("コピー用に編集").help("コピー用に編集")
                                 Button("修正して学習") { learningRecord = selected }
                                 Button("文章をコピー") { controller.copyRecord(selected) }
                                 Button("この文章を削除", role: .destructive) {
@@ -199,15 +206,21 @@ struct HistoryView: View {
                 Text("反映を確認できないアプリでは「受理は未確認」と表示します。再送の前に入力先を確認してください。")
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
+                Button("復旧箱…") { showRecovery = true }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+                    .accessibilityHint("未入力・受理未確認・要確認の文章を開きます")
                 Button("履歴をすべて削除", role: .destructive) { confirmDeleteAll = true }
                     .disabled(controller.history.isEmpty && controller.rejectedHistoryText == nil)
             }
         }
         .padding(16)
+        .sheet(item: $copyDraft) { HistoryCopyEditor(controller: controller, original: $0) }
         .frame(minWidth: 650, minHeight: 390)
+        .sheet(isPresented: $showRecovery) { TakeRecoveryView(controller: controller) }
         .sheet(item: $learningRecord) { record in
             HistoryLearningEditor(controller: controller, record: record)
         }
+        .sheet(isPresented: $showMeetings) { MeetingShelfView(controller: controller) }
         .alert("文字起こし履歴をすべて削除しますか？", isPresented: $confirmDeleteAll) {
             Button("削除", role: .destructive) { controller.clearHistory(); selectedID = nil }
             Button("キャンセル", role: .cancel) {}

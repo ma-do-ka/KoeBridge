@@ -216,7 +216,7 @@ private final class GeminiPingCompletion: @unchecked Sendable {
 
     @discardableResult private func captureUsage(_ usage: GeminiTokenUsage?) -> Bool {
         guard let usage else { return false }
-        if tokenSamples.count < 1_024 { tokenSamples.append(GeminiTokenSample(at: Date(), usage: usage)) }
+        if tokenSamples.count < 1_024 { tokenSamples.append(GeminiTokenSample(at: Date(), usage: usage, modelID: GeminiWire.modelID)) }
         return true
     }
     private func handle(_ event: TranscribeEvent, segmentIdentity: String? = nil) {

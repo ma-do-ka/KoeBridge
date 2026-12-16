@@ -28,6 +28,23 @@ This records the hardware in use, not a guarantee of compatibility in every envi
 
 ## Quick start
 
+### English setup & recovery (source feature)
+
+In an app built with this change, open **設定 → KoeBridgeについて → English setup & recovery**. Expand the guide and select a task. The guide is in English; the destination pages remain in Japanese. This is not a language switch. In an earlier build, use the Japanese labels directly.
+
+| In the guide | Where it takes you |
+| --- | --- |
+| Choose a speech engine | 音声入力 → 文字起こしの方法 |
+| Check microphone access | 権限 → マイクの使用を許可 |
+| Set up Gemini | AI・Gemini → Gemini APIキー |
+| Set up AmiVoice | AmiVoice → AmiVoice APIキー |
+| Check Accessibility | 権限 → 入力先へのアクセスを許可 |
+| Check keyboard event access | 権限 → 文字の入力操作を許可 |
+| Review recording shortcuts | ショートカット → 録音の開始・終了キー |
+| Recover missing text | 履歴とデータ → 文字起こし履歴 |
+
+Opening a destination does not grant permissions or switch engines. Cloud recognition can incur charges. Check the destination before retrying a partial or unconfirmed insertion. If the record is available, copy only what is missing.
+
 1. Select the text field in your notes app, browser, editor, or chat.
 2. Press your configured recording shortcut (for example, F8) and speak.
 3. Press the same shortcut again to finish. KoeBridge attempts to type into the original field.

@@ -103,11 +103,23 @@ public struct GeminiTokenSample: Codable, Equatable, Identifiable, Sendable {
     public let responseTokens: Int?
     public let totalTokens: Int
 
+    // Pre-tag snapshots have no trustworthy model. Never reassign them by date.
+    public let modelID: String?
+    public var modelLabel: String {
+        guard let modelID, Self.accepts(modelID) else { return "モデル不明（旧記録を含む）" }
+        return modelID
+    }
+
+    private static func accepts(_ model: String) -> Bool {
+        model == GeminiWire.modelID || model == GeminiRecheckWire.modelID
+    }
+
     var hasValidCounters: Bool {
         [totalTokens, promptTokens, responseTokens].compactMap { $0 }.allSatisfy(GeminiTokenUsage.counterRange.contains)
     }
 
-    public init(id: UUID = UUID(), at: Date, usage: GeminiTokenUsage) {
+    public init(id: UUID = UUID(), at: Date, usage: GeminiTokenUsage, modelID: String? = nil) {
+        self.modelID = modelID.flatMap { Self.accepts($0) ? $0 : nil }
         self.id = id
         self.at = at
         self.promptTokens = usage.promptTokens

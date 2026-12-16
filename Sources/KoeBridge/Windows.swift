@@ -64,7 +64,7 @@ import KoeBridgeCore
             window.title = "KoeBridge 設定"
             window.center()
             window.contentView = NSHostingView(rootView: SettingsView(controller: .shared, guide: .shared))
-            window.minSize = NSSize(width: 850, height: 610)
+            window.minSize = SettingsSearchCursor.minimumWindow
             window.isReleasedWhenClosed = false
             settingsWindow = window
         }

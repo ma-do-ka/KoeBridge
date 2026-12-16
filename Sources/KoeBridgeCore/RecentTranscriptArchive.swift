@@ -1,4 +1,50 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+/// An absolute path is walked from / once per operation. Do not normalize
+/// through user-controlled links. The caller owns the returned descriptor.
+package enum ArchiveDirectory {
+    package static func descriptor(_ url: URL, create: Bool = false) throws -> Int32 {
+        let path = url.path
+        guard url.isFileURL, path.hasPrefix("/"), !path.utf8.contains(0) else { throw POSIXError(.EINVAL) }
+        var parts = path.split(separator: "/").map(String.init)
+        guard !parts.isEmpty, !parts.contains("."), !parts.contains("..") else { throw POSIXError(.EINVAL) }
+        #if os(macOS)
+        // System-provided spellings of temporary roots, not a general symlink resolver.
+        if parts.first == "var" || parts.first == "tmp" { parts.insert("private", at: 0) }
+        #endif
+        let flags = O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY
+        var fd = open("/", flags)
+        guard fd >= 0 else { throw failure() }
+        do {
+            for part in parts {
+                var child = openat(fd, part, flags)
+                if child < 0, errno == ENOENT, create {
+                    guard mkdirat(fd, part, mode_t(0o700)) == 0 || errno == EEXIST else { throw failure() }
+                    child = openat(fd, part, flags)
+                }
+                guard child >= 0 else { throw failure() }
+                _ = close(fd)
+                fd = child
+            }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_uid == geteuid() else { throw POSIXError(.EACCES) }
+            if create, fchmod(fd, 0o700) != 0 { throw failure() }
+            return fd
+        } catch {
+            _ = close(fd)
+            throw error
+        }
+    }
+
+    package static func failure() -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+}
 
 /// A recovery record. Credentials are never archived; optional audio lives in a separate private store.
 public struct TranscriptRecord: Codable, Equatable, Identifiable, Sendable {
@@ -118,19 +164,7 @@ public struct RecentTranscriptArchive {
 
     public init(fileURL: URL = RecentTranscriptArchive.defaultFileURL) throws {
         self.fileURL = fileURL
-        let info: [FileAttributeKey: Any]
-        do {
-            info = try FileManager.default.attributesOfItem(atPath: fileURL.path)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            entries = []
-            return
-        }
-        if let size = (info[.size] as? NSNumber)?.intValue, size > Self.maximumFileBytes {
-            throw ArchiveError.tooLarge
-        }
-        let data = try Data(contentsOf: fileURL)
-        let decoder = JSONDecoder()
-        entries = Array(try decoder.decode([TranscriptRecord].self, from: data).prefix(Self.maximumRecords))
+        entries = try Self.read(fileURL)
     }
 
     public mutating func insert(_ record: TranscriptRecord) throws {
@@ -233,16 +267,89 @@ public struct RecentTranscriptArchive {
         try write(data)
     }
 
+    // One application owns this archive. Serialize cleanup with publication
+    // across in-process instances; this does not merge concurrent snapshots.
+    private static let publication = NSLock()
+
+    private static func leaf(_ url: URL) throws -> String {
+        let name = url.lastPathComponent
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"),
+              !name.utf8.contains(0) else { throw POSIXError(.EINVAL) }
+        return name
+    }
+
+    private static func existingFile(_ dir: Int32, _ name: String) throws -> Bool {
+        var info = stat()
+        guard fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+            if errno == ENOENT { return false }
+            throw ArchiveDirectory.failure()
+        }
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+              info.st_uid == geteuid() else { throw POSIXError(.EACCES) }
+        return true
+    }
+
+    // Only the final JSON is authoritative. A crash may leave an unpublished
+    // stage in the private directory; never promote it over a committed file.
+    private static func discardStage(_ dir: Int32, _ name: String) throws {
+        if try existingFile(dir, name), unlinkat(dir, name, 0) != 0 { throw ArchiveDirectory.failure() }
+    }
+
+    private static func read(_ url: URL) throws -> [TranscriptRecord] {
+        publication.lock()
+        defer { publication.unlock() }
+        let name = try leaf(url)
+        let dir: Int32
+        do {
+            dir = try ArchiveDirectory.descriptor(url.deletingLastPathComponent())
+        } catch let error as POSIXError where error.code == .ENOENT {
+            return []
+        }
+        defer { _ = close(dir) }
+        let stage = "." + name + ".koebridge-partial"
+        guard try existingFile(dir, name) else {
+            try? discardStage(dir, stage)
+            return []
+        }
+        let fd = openat(dir, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw ArchiveDirectory.failure() }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+              info.st_uid == geteuid() else { throw POSIXError(.EACCES) }
+        guard info.st_size <= maximumFileBytes else { throw ArchiveError.tooLarge }
+        var data = Data()
+        while let part = try file.read(upToCount: min(65536, maximumFileBytes + 1 - data.count)), !part.isEmpty {
+            data.append(part)
+            guard data.count <= maximumFileBytes else { throw ArchiveError.tooLarge }
+        }
+        guard data.count == info.st_size else { throw POSIXError(.EIO) }
+        let rows = try JSONDecoder().decode([TranscriptRecord].self, from: data)
+        try? discardStage(dir, stage)
+        return Array(rows.prefix(maximumRecords))
+    }
+
     private func write(_ data: Data) throws {
         guard data.count <= Self.maximumFileBytes else { throw ArchiveError.tooLarge }
-        let manager = FileManager.default
-        let directory = fileURL.deletingLastPathComponent()
-        try manager.createDirectory(at: directory, withIntermediateDirectories: true,
-                                    attributes: [.posixPermissions: NSNumber(value: 0o700)])
-        try? manager.setAttributes([.posixPermissions: NSNumber(value: 0o700)],
-                                   ofItemAtPath: directory.path)
-        try data.write(to: fileURL, options: .atomic)
-        try manager.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
-                                  ofItemAtPath: fileURL.path)
+        Self.publication.lock()
+        defer { Self.publication.unlock() }
+        let name = try Self.leaf(fileURL)
+        let dir = try ArchiveDirectory.descriptor(fileURL.deletingLastPathComponent(), create: true)
+        defer { _ = close(dir) }
+        _ = try Self.existingFile(dir, name)
+        let stage = "." + name + ".koebridge-partial"
+        try Self.discardStage(dir, stage)
+        let fd = openat(dir, stage, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
+        guard fd >= 0 else { throw ArchiveDirectory.failure() }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var published = false
+        defer { if !published { _ = unlinkat(dir, stage, 0) } }
+        guard fchmod(fd, 0o600) == 0 else { throw ArchiveDirectory.failure() }
+        try file.write(contentsOf: data)
+        try file.synchronize()
+        try file.close()
+        guard renameat(dir, stage, dir, name) == 0 else { throw ArchiveDirectory.failure() }
+        published = true
     }
 }

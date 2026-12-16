@@ -14,6 +14,27 @@ import KoeBridgeCore
     func cancel()
 }
 
+public enum LocalFinalizationHold: LocalizedError {
+    case unconfirmedTail
+    public var errorDescription: String? { "末尾が未確定のため、自動入力を中止しました" }
+}
+
+public extension LocalTranscribing {
+    /// Only for history replay and meetings. Never use for automatic delivery.
+    func finishForReview() async throws -> (text: String, requiresReview: Bool) {
+        do {
+            let final = try await endAudioAndAwaitFinal()
+            try Task.checkCancellation()
+            return (final, false)
+        } catch LocalFinalizationHold.unconfirmedTail {
+            try Task.checkCancellation()
+            let partial = transcript
+            guard !partial.allSatisfy(\.isWhitespace) else { throw LocalFinalizationHold.unconfirmedTail }
+            return (partial, true)
+        }
+    }
+}
+
 enum LocalPCM {
     static func buffer(_ data: Data, range: Range<Int>, format: AVAudioFormat) throws -> AVAudioPCMBuffer {
         typealias LocalError = AppleLocalTranscriber.LocalError

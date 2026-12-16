@@ -34,6 +34,7 @@ private final class MeetingAudioCount: @unchecked Sendable {
     private(set) var microphoneRecoveryMessage: String?
     private var completed = false
     private var recognitionProblems: [String] = []
+    private var hasUnconfirmedSegment = false
     var onUsage: ((EngineUsageSample, [GeminiTokenSample]) -> Void)?
     var onStatus: ((String) -> Void)?
     var onFinished: ((String, Bool) -> Void)?
@@ -66,7 +67,17 @@ private final class MeetingAudioCount: @unchecked Sendable {
             if losses > 0 { integrity.markDropped() }
         }
         var finalText: String?
-        var partial: String { finalText ?? local?.transcript ?? cloud?.assembler.recoveryText ?? amiVoice?.assembler.recoveryText ?? "" }
+        private(set) var requiresReview = false
+        func finishLocalForMeeting() async throws -> String {
+            guard let local else { throw AppleLocalTranscriber.LocalError.unavailable }
+            let result = try await local.finishForReview()
+            requiresReview = result.requiresReview
+            return result.text
+        }
+        var partial: String {
+            let text = finalText ?? local?.transcript ?? cloud?.assembler.recoveryText ?? amiVoice?.assembler.recoveryText ?? ""
+            return requiresReview ? "【末尾未確定・要確認】" + text : text
+        }
     }
 
     init(engine: RecognitionMode, vocabulary: [String], style: TranscriptionStyle,
@@ -116,7 +127,7 @@ private final class MeetingAudioCount: @unchecked Sendable {
         if micFailed { text += (text.isEmpty ? "" : "\n\n") + "マイクが停止したため会議モードを終了しました" }
         if !recognitionProblems.isEmpty { text += "\n\n" + recognitionProblems.joined(separator: "\n") }
         if transcript.truncated { text += (text.isEmpty ? "" : "\n\n") + Self.transcriptLimitMessage }
-        finish(text, partial: transcript.truncated || micFailed || systemFailed || !recognitionProblems.isEmpty)
+        finish(text, partial: hasUnconfirmedSegment || transcript.truncated || micFailed || systemFailed || !recognitionProblems.isEmpty)
     }
 
     func save(_ text: String, partial: Bool, to history: inout TranscriptHistoryStore) -> UUID? {
@@ -216,6 +227,7 @@ private final class MeetingAudioCount: @unchecked Sendable {
                 do { chunk.finalText = try await worker.value }
                 catch { chunk.failed = true }
             }
+            if chunk.requiresReview { hasUnconfirmedSegment = true }
             recordChunk(source: source, offset: segmentOffset(chunk, source: source), text: chunk.partial,
                         recognitionFailed: chunk.failed, dropped: chunk.integrity.droppedChunks)
             recordUsage(chunk, interrupted: completed)
@@ -230,7 +242,7 @@ private final class MeetingAudioCount: @unchecked Sendable {
         chunk.usageRecorded = true
         let outcome: UsageOutcome
         if interrupted { outcome = .cancelled }
-        else if chunk.failed || chunk.integrity.droppedChunks > 0 { outcome = .failure }
+        else if chunk.requiresReview || chunk.failed || chunk.integrity.droppedChunks > 0 { outcome = .failure }
         else { outcome = chunk.finalText == nil ? .cancelled : .success }
         let sample: EngineUsageSample
         let tokens: [GeminiTokenSample]
@@ -338,7 +350,7 @@ private final class MeetingAudioCount: @unchecked Sendable {
                 case .amivoice:
                     return try await chunk.amiVoice?.endAudioAndAwaitFinal() ?? ""
                 case .local:
-                    return try await chunk.local?.endAudioAndAwaitFinal() ?? ""
+                    return try await chunk.finishLocalForMeeting()
                 }
             } catch {
                 chunk.captureEnd = .interrupted

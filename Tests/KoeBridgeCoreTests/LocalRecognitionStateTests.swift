@@ -185,6 +185,53 @@ struct LocalRecognitionStateTests {
         #expect(assembler.preview.volatileTail.isEmpty)
     }
 
+    @Test func analyzerEndIsNotAnEmptyProviderFinal() {
+        for first in [LocalRecognitionState.AnalyzerCompletion.resultsEnded, .finalizeSucceeded] {
+            let second: LocalRecognitionState.AnalyzerCompletion = first == .resultsEnded ? .finalizeSucceeded : .resultsEnded
+            for prefix in ["", "A"] {
+                var state = listeningState()
+                state.receiveSegment(prefix, finalized: true)
+                state.receiveSegment("B", finalized: false)
+                state.endAudio()
+                state.analyzerFinished(first)
+                #expect(!state.hasUnconfirmedTail)
+                if first == .resultsEnded {
+                    let late = state.receiveSegment("LATE", finalized: true)
+                    #expect(!late)
+                }
+                let ok = state.analyzerFinished(second)
+                #expect(!ok && !state.isFinal && state.phase == .failed)
+                #expect(state.hasUnconfirmedTail && state.failure != nil)
+                #expect(state.preview == RecognitionPreview(finalizedPrefix: prefix, volatileTail: "B"))
+                #expect(state.transcript == prefix + "B")
+                let duplicate = state.analyzerFinished(first)
+                #expect(!duplicate)
+            }
+        }
+    }
+
+    @Test func analyzerAcceptsRealFinalBeforeEndButNeverRecoversACancelOrFailureAsTail() {
+        for suffix in ["", "\n　", "B"] {
+            var state = listeningState()
+            state.receiveSegment("A", finalized: true)
+            state.receiveSegment(suffix, finalized: false)
+            state.endAudio()
+            state.analyzerFinished(.finalizeSucceeded)
+            var aborted = state
+            aborted.cancel()
+            aborted.analyzerFinished(.resultsEnded)
+            #expect(!aborted.hasUnconfirmedTail && !aborted.isFinal)
+            var failed = state
+            failed.receiveFailure("末尾が未確定のため、自動入力を中止しました")
+            failed.analyzerFinished(.resultsEnded)
+            #expect(!failed.hasUnconfirmedTail && !failed.isFinal)
+            if suffix == "B" { state.receiveSegment("C", finalized: true) }
+            state.analyzerFinished(.resultsEnded)
+            #expect(state.isFinal && !state.hasUnconfirmedTail)
+            #expect(state.transcript == (suffix == "B" ? "AC" : "A"))
+        }
+    }
+
     private func listeningState() -> LocalRecognitionState {
         var state = LocalRecognitionState()
         state.beginAuthorization()

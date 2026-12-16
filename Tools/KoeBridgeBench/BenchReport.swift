@@ -51,6 +51,7 @@ enum BenchReportBuilder {
 
         for track in [1, 2] {
             appendTrackSection(lines: &lines, track: track, manifest: manifest, results: results)
+            appendMatched(lines: &lines, track: track, manifest: manifest, results: results)
             appendLatencySection(lines: &lines, track: track, results: results)
             appendCostSection(lines: &lines, track: track, results: results)
         }
@@ -58,6 +59,40 @@ enum BenchReportBuilder {
         appendFailureSection(lines: &lines, results: results)
         appendMetricNotes(lines: &lines)
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func appendMatched(lines: inout [String], track: Int,
+                                      manifest: CorpusManifest, results: [BenchResultRecord]) {
+        let ids = Set(manifest.clips.filter { $0.track == track }.map(\.id))
+        let arms = series(results: results.filter { $0.track == track && BenchEngine(rawValue: $0.engine) != nil })
+        lines.append("### 記録PCM SHA-256一致の対比較（Track \(track)）")
+        lines.append("")
+        guard arms.count >= 2, !ids.isEmpty else {
+            lines.append("比較できる系列が不足しています。")
+            lines.append("")
+            return
+        }
+        func samples(_ arm: Series) -> [MatchedBenchmark.Sample] {
+            arm.rows.map {
+                MatchedBenchmark.Sample(id: $0.clip_id, digest: $0.pcm_sha256, bytes: $0.pcm_bytes,
+                                        success: $0.status == "success", cer: $0.cer_norm, latency: $0.stop_to_final_ms)
+            }
+        }
+        func format(_ counts: MatchedBenchmark.Counts) -> String {
+            guard counts.compared > 0 else { return "未計測" }
+            return "\(counts.leftLower) / \(counts.tie) / \(counts.rightLower)（n=\(counts.compared)）"
+        }
+        lines.append("記録JSON上のPCM SHA-256とバイト数が一致し、双方成功の行のみ。実PCMはこの集計で再読込・再検証しません。記録JSONの改ざん・張り替えは検出できません。各指標は左が小さい / 同値 / 右が小さい。欠測は除外し、失敗を0点に置き換えません。")
+        lines.append("")
+        lines.append("| 左 | 右 | 双方成功 / 母数 | 欠落または重複 | 記録PCM不一致・不正 | 失敗あり | 正規化CER | 停止から確定まで |")
+        lines.append("| --- | --- | ---: | ---: | ---: | ---: | --- | --- |")
+        for (i, left) in arms.enumerated() {
+            for right in arms.dropFirst(i + 1) {
+                let r = MatchedBenchmark.summarize(ids: ids, left: samples(left), right: samples(right))
+                lines.append("| \(markdown(left.label)) | \(markdown(right.label)) | \(r.eligible) / \(ids.count) | \(r.missingOrDuplicate) | \(r.unverifiedPCM) | \(r.failed) | \(format(r.cer)) | \(format(r.latency)) |")
+            }
+        }
+        lines.append("")
     }
 
     private static func trackTitle(track: Int, manifest: CorpusManifest) -> String {

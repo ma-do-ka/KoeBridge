@@ -70,6 +70,102 @@ import KoeBridgeCore
 }
 
 @MainActor struct RetainedAudioStoreTests {
+    @Test func linkedAncestorHoldsReadWriteSweepAndClearIncludingMissingLeaf() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var history = TranscriptHistoryStore(fileURL: root.appendingPathComponent("history.json"))
+        history.remember("synthetic", isPartial: false, delivery: .reviewRequired, engine: "fixture")
+        let row = try #require(history.entries.first)
+        let branch = root.appendingPathComponent("branch")
+        let store = RetainedAudioStore(directory: branch.appendingPathComponent("nested/audio"))
+        store.write(pcm: Data([1, 0]), record: row, history: &history)
+        let source = try store.prepareRead(row.id, history: &history)
+        let target = root.appendingPathComponent("prior")
+        try FileManager.default.moveItem(at: branch, to: target)
+        try FileManager.default.createSymbolicLink(at: branch, withDestinationURL: target)
+        #expect(throws: RetainedAudioStore.ReplayError.retryableRead) { try source.load() }
+        let held = store.sweep(history: &history, now: .distantFuture)
+        #expect(held.contains(row.id))
+        store.clear(history: &history)
+        #expect(!store.countsKnown && !store.sweepIsReusable)
+        #expect(history.entries.first?.audioAsset == source.asset)
+        let original = target.appendingPathComponent("nested/audio").appendingPathComponent(source.file.lastPathComponent)
+        #expect(try PCM16WAV.extractPCM(Data(contentsOf: original)) == Data([1, 0]))
+        let other = RetainedAudioStore(directory: branch.appendingPathComponent("new/audio"))
+        let next = history.remember("synthetic2", isPartial: false, delivery: .reviewRequired, engine: "fixture")
+        let nextRow = try #require(history.entries.first { $0.id == next })
+        other.write(pcm: Data([2, 0]), record: nextRow, history: &history)
+        #expect(!other.countsKnown)
+        #expect(!FileManager.default.fileExists(atPath: target.appendingPathComponent("new").path))
+        #expect(history.entries.first { $0.id == next }?.audioAsset == nil)
+    }
+
+    @Test func relaunchRepairsPreAndPostPublicationWindowsWithoutReplaying() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("history.json")
+        var history = TranscriptHistoryStore(fileURL: url)
+        history.remember("synthetic", isPartial: false, delivery: .reviewRequired, engine: "fixture")
+        let row = try #require(history.entries.first)
+        let directory = root.appendingPathComponent("audio")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let file = directory.appendingPathComponent(row.id.uuidString + ".wav")
+        let stage = directory.appendingPathComponent(".retained-" + UUID().uuidString + ".wav")
+        let pcm = Data([1, 0])
+        let bytes = try PCM16WAV.encode(pcm)
+        // A process exited after staging or WAV rename but before the JSON commit.
+        try bytes.write(to: file)
+        try bytes.write(to: stage)
+        let store = RetainedAudioStore(directory: directory)
+        history = TranscriptHistoryStore(fileURL: url)
+        store.reconcileAtLaunch(history: &history, retentionEnabled: true)
+        #expect(store.countsKnown && store.fileCount == 0)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(!FileManager.default.fileExists(atPath: stage.path))
+        #expect(history.entries.first == row)
+        store.write(pcm: pcm, record: row, history: &history)
+        let asset = try #require(history.entries.first?.audioAsset)
+        // A repeated write of the same length must not silently change the bytes.
+        store.write(pcm: Data([2, 0]), record: row, history: &history)
+        #expect(try Data(contentsOf: file) == bytes)
+        history = TranscriptHistoryStore(fileURL: url)
+        store.reconcileAtLaunch(history: &history, retentionEnabled: true)
+        #expect(history.entries.first?.audioAsset == asset)
+        #expect(store.countsKnown && store.fileCount == 1)
+        // A process exited after unlink but before clearing its JSON reference.
+        try FileManager.default.removeItem(at: file)
+        history = TranscriptHistoryStore(fileURL: url)
+        store.reconcileAtLaunch(history: &history, retentionEnabled: true)
+        let final = TranscriptHistoryStore(fileURL: url)
+        #expect(final.entries.first?.id == row.id && final.entries.first?.delivery == row.delivery)
+        #expect(final.entries.first?.text == row.text && final.entries.first?.audioAsset == nil)
+        #expect(final.entries.first?.audioUnavailableReason != nil)
+        #expect(store.countsKnown && store.fileCount == 0)
+    }
+
+    @Test func unknownKindAndCaseVariantDoNotBecomeAnOrdinaryAssetOrOrphan() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var history = TranscriptHistoryStore(fileURL: root.appendingPathComponent("history.json"))
+        let store = RetainedAudioStore(directory: root.appendingPathComponent("audio"))
+        history.remember("synthetic", isPartial: false, delivery: .reviewRequired, engine: "fixture", kind: "Meeting ")
+        let unknown = try #require(history.entries.first)
+        store.write(pcm: Data([1, 0]), record: unknown, history: &history)
+        #expect(history.entries.first?.audioAsset == nil)
+        let id = history.remember("synthetic2", isPartial: false, delivery: .reviewRequired, engine: "fixture")
+        let row = try #require(history.entries.first { $0.id == id })
+        store.write(pcm: Data([1, 0]), record: row, history: &history)
+        let file = store.directory.appendingPathComponent(row.id.uuidString + ".wav")
+        let bytes = try Data(contentsOf: file)
+        let variant = store.directory.appendingPathComponent(row.id.uuidString + ".WAV")
+        try FileManager.default.removeItem(at: file)
+        try bytes.write(to: variant)
+        let held = store.sweep(history: &history)
+        #expect(held.contains(row.id) && !store.countsKnown)
+        #expect(try Data(contentsOf: variant) == bytes)
+        #expect(history.entries.first { $0.id == id }?.audioAsset != nil)
+    }
+
     @Test func savesInExistingDirectoryWithPrivateFilePermissions() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
