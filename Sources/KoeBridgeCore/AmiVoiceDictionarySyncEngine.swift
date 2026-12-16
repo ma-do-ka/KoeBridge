@@ -499,6 +499,10 @@ public actor AmiVoiceDictionarySyncEngine {
             return AmiVoiceDictionarySyncOutcome(kind: .alreadyInFlight, profileKey: key, timestamp: now())
         }
         defer { inFlight.remove(key) }
+        guard !Task.isCancelled, store.pendingReflection(key) == nil else {
+            notifyStatus(key)
+            return .init(kind: .storeFailure, profileKey: key, timestamp: now())
+        }
         guard var profile = ensureProfile(for: key) else {
             return AmiVoiceDictionarySyncOutcome(kind: .storeFailure, profileKey: key, timestamp: now())
         }
@@ -682,6 +686,35 @@ public actor AmiVoiceDictionarySyncEngine {
         }
     }
 
+    private struct Recovery {
+        let generation: UInt64
+        let rows: [AmiVoiceDictionaryEntry]
+        let profileID: AmiVoiceProfileID
+        let consent: AmiVoiceDictionarySyncConsent
+    }
+
+    // Only the dedicated confirmation action reaches this method. Several
+    // background callers also use .userAction, so the trigger is NOT proof.
+    func resumeInterruptedSync(for key: AmiVoiceDictionaryProfileKey) async -> AmiVoiceDictionarySyncOutcome {
+        guard store.automaticSyncEnabled, let consent = store.currentSyncConsent else {
+            return .init(kind: .disabled, profileKey: key, timestamp: now())
+        }
+        guard inFlight.insert(key).inserted else {
+            return .init(kind: .alreadyInFlight, profileKey: key, timestamp: now())
+        }
+        defer { inFlight.remove(key); notifyStatus(key) }
+        guard !Task.isCancelled, let token = store.pendingReflection(key), token != 0,
+              let profile = store.profile(for: key) else {
+            return .init(kind: .storeFailure, profileKey: key, timestamp: now())
+        }
+        let recovery = Recovery(generation: token, rows: store.loadEntries(),
+                                profileID: profile.profileID, consent: consent)
+        guard store.currentDictionaryMatches(recovery.rows, profile: profile) else {
+            return .init(kind: .storeFailure, profileKey: key, timestamp: now())
+        }
+        return await performReservedSync(for: key, trigger: .userAction, forceUpload: true, recovery: recovery)
+    }
+
     private func performSync(
         for key: AmiVoiceDictionaryProfileKey,
         trigger: AmiVoiceDictionarySyncTrigger,
@@ -702,8 +735,12 @@ public actor AmiVoiceDictionarySyncEngine {
 
     private func performReservedSync(
         for key: AmiVoiceDictionaryProfileKey, trigger: AmiVoiceDictionarySyncTrigger, forceUpload: Bool,
-        rollbackSourceSnapshotID: UUID? = nil, allowEmptyOverwrite: Bool = false
+        rollbackSourceSnapshotID: UUID? = nil, allowEmptyOverwrite: Bool = false,
+        recovery: Recovery? = nil
     ) async -> AmiVoiceDictionarySyncOutcome {
+        guard !Task.isCancelled, store.pendingReflection(key) == recovery?.generation else {
+            return .init(kind: .storeFailure, profileKey: key, timestamp: now())
+        }
         guard store.automaticSyncEnabled else {
             return AmiVoiceDictionarySyncOutcome(kind: .disabled, profileKey: key, timestamp: now())
         }
@@ -731,6 +768,17 @@ public actor AmiVoiceDictionarySyncEngine {
             return AmiVoiceDictionarySyncOutcome(kind: .authenticationRequired, profileKey: key, timestamp: now())
         }
 
+
+        if let recovery {
+            let initialRows = store.loadEntries()
+            let preparation = AmiVoiceDictionarySnapshotBuilder.prepareSnapshot(initialRows, for: key)
+            guard !Task.isCancelled, store.automaticSyncEnabled, !preparation.rowsChanged,
+                  !preparation.pairs.isEmpty, initialRows == recovery.rows,
+                  profile.profileID == recovery.profileID, recovery.consent == store.currentSyncConsent,
+                  store.pendingReflection(key) == recovery.generation else {
+                return .init(kind: .storeFailure, profileKey: key, timestamp: now())
+            }
+        }
 
         var validationAttempts = 0
         var totalServerQuarantined = 0
@@ -807,26 +855,60 @@ public actor AmiVoiceDictionarySyncEngine {
                       !engineState.state.participatesInSnapshot else { return nil }
                 return (row.id, engineState.generation)
             })
+            guard store.automaticSyncEnabled, !Task.isCancelled,
+                  store.currentDictionaryMatches(rows, profile: profile),
+                  let ticket = store.beginReflection(key, replacing: recovery?.generation) else {
+                return .init(kind: .storeFailure, profileKey: key, timestamp: now())
+            }
+            var cancelledByTransport = false
+            defer {
+                if cancelledByTransport { cancelScheduledRetry(for: key) }
+                store.releaseReflection(key, ownedBy: ticket)
+                notifyStatus(key)
+            }
+            guard store.automaticSyncEnabled, !Task.isCancelled,
+                  store.pendingReflection(key) == ticket,
+                  recovery == nil || recovery?.consent == store.currentSyncConsent else {
+                return .init(kind: .storeFailure, profileKey: key, timestamp: now())
+            }
             lastAttemptedPairs = preparation.pairs
             do {
-                _ = try await transport.replaceWords(
-                    engine: key.engine,
-                    samplingRate: key.samplingRate,
-                    profileID: profile.profileID,
-                    apiKey: apiKey,
-                    payloads: payloads
-                )
+                do {
+                    _ = try await transport.replaceWords(
+                        engine: key.engine,
+                        samplingRate: key.samplingRate,
+                        profileID: profile.profileID,
+                        apiKey: apiKey,
+                        payloads: payloads
+                    )
+                } catch {
+                    // A completed, typed failure belongs to the existing retry
+                    // policy. Recovery is single-shot. Actual task interruption
+                    // or an unclassified send keeps the uncertainty fence intact.
+                    guard recovery == nil, !Task.isCancelled,
+                          let known = error as? AmiVoiceDictionaryTransportError,
+                          store.resolveReflection(key, ownedBy: ticket) else {
+                        return .init(kind: .storeFailure, profileKey: key, timestamp: now())
+                    }
+                    cancelledByTransport = known == .temporary(.cancelled)
+                    throw known
+                }
                 // The server accepted this overwrite; record the reflected
                 // snapshot before local bookkeeping so a later store failure
                 // cannot misreport the send.
-                recordSyncSnapshot(
+                guard recordSyncSnapshot(
                     for: key,
                     profileID: profile.profileID,
                     trigger: trigger,
                     pairs: preparation.pairs,
                     status: .reflected,
                     rollbackSourceSnapshotID: rollbackSourceSnapshotID
-                )
+                ), !Task.isCancelled, store.automaticSyncEnabled,
+                   store.pendingReflection(key) == ticket,
+                   recovery == nil || (recovery?.consent == store.currentSyncConsent
+                        && store.currentDictionaryMatches(rows, profile: profile)) else {
+                    return .init(kind: .storeFailure, profileKey: key, timestamp: now())
+                }
                 rows = store.loadEntries()
                 let finishedAt = now()
                 for index in rows.indices {
@@ -865,6 +947,12 @@ public actor AmiVoiceDictionarySyncEngine {
                 guard updateProfile(updated) else {
                     recordStoreFailure(profile: updated, key: key)
                     return AmiVoiceDictionarySyncOutcome(kind: .storeFailure, profileKey: key, timestamp: now())
+                }
+                guard !Task.isCancelled,
+                      recovery == nil || recovery?.consent == store.currentSyncConsent,
+                      store.currentDictionaryMatches(rows, profile: updated),
+                      store.resolveReflection(key, ownedBy: ticket) else {
+                    return .init(kind: .storeFailure, profileKey: key, timestamp: now())
                 }
                 cancelScheduledRetry(for: key)
                 notifyStatus(key)
@@ -1049,7 +1137,7 @@ public actor AmiVoiceDictionarySyncEngine {
         status: AmiVoiceDictionarySnapshotStatus,
         entries: [AmiVoiceDictionarySnapshotEntry],
         rollbackSourceSnapshotID: UUID?
-    ) -> UUID {
+    ) -> UUID? {
         let snapshot = AmiVoiceDictionarySyncSnapshot(
             createdAt: now(),
             profileKey: key,
@@ -1059,10 +1147,11 @@ public actor AmiVoiceDictionarySyncEngine {
             entries: entries,
             rollbackSourceSnapshotID: rollbackSourceSnapshotID
         )
-        _ = store.appendSnapshot(snapshot)
+        guard store.appendSnapshot(snapshot) else { return nil }
         return snapshot.id
     }
 
+    @discardableResult
     private func recordSyncSnapshot(
         for key: AmiVoiceDictionaryProfileKey,
         profileID: AmiVoiceProfileID?,
@@ -1070,7 +1159,7 @@ public actor AmiVoiceDictionarySyncEngine {
         pairs: [SnapshotPair],
         status: AmiVoiceDictionarySnapshotStatus,
         rollbackSourceSnapshotID: UUID?
-    ) {
+    ) -> Bool {
         appendSyncSnapshot(
             for: key,
             profileID: profileID,
@@ -1091,7 +1180,7 @@ public actor AmiVoiceDictionarySyncEngine {
                 )
             },
             rollbackSourceSnapshotID: rollbackSourceSnapshotID
-        )
+        ) != nil
     }
 
     /// Records a failed snapshot only when this sync actually attempted a

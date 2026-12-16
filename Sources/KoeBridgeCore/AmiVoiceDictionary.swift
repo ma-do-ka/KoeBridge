@@ -725,6 +725,7 @@ public final class AmiVoiceDictionarySyncStore: @unchecked Sendable {
     private let defaults: UserDefaults
     private let lock = NSLock()
     private var entriesStore: SettingsArray<AmiVoiceDictionaryEntry>
+    private var activeReflections: [AmiVoiceDictionaryProfileKey: UInt64] = [:]
     private var profilesStore: SettingsArray<AmiVoiceDictionaryProfile>
     private var snapshotsStore: SettingsArray<AmiVoiceDictionarySyncSnapshot>
     private var monitoringStore: SettingsArray<AmiVoiceDictionaryMonitoringRecord>
@@ -941,5 +942,81 @@ public enum AmiVoiceDictionarySyncPolicy {
         let exponent = min(clampedCount - 1, 7)
         let multiplier = pow(2.0, Double(exponent))
         return min(temporaryFailureMaximumBackoff, temporaryFailureBaseBackoff * multiplier)
+    }
+}
+
+// The only new persisted value is an opaque generation number per engine/rate.
+// Read-after-write is not a cross-process transaction or an fsync guarantee.
+extension AmiVoiceDictionarySyncStore {
+    static func reflectionKey(_ key: AmiVoiceDictionaryProfileKey) -> String {
+        "amiVoiceUnverifiedOverwriteV1." + key.storageKey
+    }
+
+    private func reflectionLocked(_ key: AmiVoiceDictionaryProfileKey) -> UInt64? {
+        guard let raw = defaults.object(forKey: Self.reflectionKey(key)) else { return nil }
+        guard let text = raw as? String, let value = UInt64(text), text == String(value) else {
+            return 0 // A malformed receipt must not silently allow another overwrite.
+        }
+        return value
+    }
+
+    func pendingReflection(_ key: AmiVoiceDictionaryProfileKey) -> UInt64? {
+        lock.lock()
+        defer { lock.unlock() }
+        return reflectionLocked(key)
+    }
+
+    func showsInterruptedReflection(_ key: AmiVoiceDictionaryProfileKey) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return reflectionLocked(key) != nil && activeReflections[key] == nil
+    }
+
+    var currentSyncConsent: AmiVoiceDictionarySyncConsent? {
+        AmiVoiceDictionarySyncConsentStore(defaults: defaults).recordedConsent
+    }
+
+    func currentDictionaryMatches(
+        _ rows: [AmiVoiceDictionaryEntry], profile: AmiVoiceDictionaryProfile
+    ) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let current = SettingsArray<AmiVoiceDictionaryEntry>(Self.entriesKey, defaults: defaults)
+        let profiles = SettingsArray<AmiVoiceDictionaryProfile>(Self.profilesKey, defaults: defaults)
+        let owners = profiles.rows.filter { $0.key == profile.key }
+        // Compare persisted values to the canonical writer, including any
+        // normalized optional diagnostics, not the pre-normalization input.
+        return current.state != .corrupt && current.rows == rows
+            && profiles.rows == profilesStore.rows && owners.count == 1
+            && owners.first?.profileID == profile.profileID
+            && owners.first?.lastSyncAt == profile.lastSyncAt
+    }
+
+    func beginReflection(_ key: AmiVoiceDictionaryProfileKey, replacing prior: UInt64?) -> UInt64? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard defaults.bool(forKey: Self.automaticSyncEnabledKey),
+              activeReflections[key] == nil, prior != 0, reflectionLocked(key) == prior else { return nil }
+        var next = UInt64.random(in: 1...UInt64.max)
+        if next == prior { next = next == UInt64.max ? 1 : next + 1 }
+        defaults.set(String(next), forKey: Self.reflectionKey(key))
+        guard reflectionLocked(key) == next else { return nil }
+        activeReflections[key] = next
+        return next
+    }
+
+    func releaseReflection(_ key: AmiVoiceDictionaryProfileKey, ownedBy token: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        if activeReflections[key] == token { activeReflections[key] = nil }
+    }
+
+    func resolveReflection(_ key: AmiVoiceDictionaryProfileKey, ownedBy token: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard defaults.bool(forKey: Self.automaticSyncEnabledKey),
+              activeReflections[key] == token, reflectionLocked(key) == token else { return false }
+        defaults.removeObject(forKey: Self.reflectionKey(key))
+        return reflectionLocked(key) == nil
     }
 }
