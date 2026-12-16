@@ -2705,7 +2705,7 @@ import KoeBridgeEngines
         if replayRecordID == id { cancelReplay() }
         historyStore.delete(id); refreshRetainedAudio()
     }
-    func clearHistory() { cancelReplay(); historyStore.deleteAll() }
+    func clearHistory() { cancelReplay(); historyStore.deleteAll(); refreshRetainedAudio() }
     func clearUsageMonitor() { usageStore.deleteAll() }
 
     func saveKey(_ key: String) throws {
