@@ -5,8 +5,9 @@ import KoeBridgeCore
 import KoeBridgeEngines
 @testable import KoeBridge
 
-// Synthetic input only. No controller, devices, persistence, provider, pasteboard,
-// real posting, or expectations capturing arguments. Failures carry a source line only.
+// Synthetic input only. No devices, provider, pasteboard, real posting,
+// or expectations capturing arguments. Controller storage is an isolated
+// temporary directory. Failures carry a source line only.
 private struct MAStop: Error { let line: Int }
 private func verifyMA(_ passed: Bool, _ line: Int = #line) throws {
     if !passed { throw MAStop(line: line) }
@@ -110,6 +111,7 @@ private func syntheticPCM(_ n: Int) -> Data {
         try verifyMA(!state.receiveSegment(symbol(0x2605), finalized: true))
         try verifyMA(!state.analyzerFinished(.resultsEnded))
         try verifyMA(transcript.utf8.elementsEqual(injected.utf8))
+        guard !transcript.isEmpty else { throw AppleLocalTranscriber.LocalError.empty(nil) }
         return transcript
     }
     func cancel() {
@@ -119,6 +121,12 @@ private func syntheticPCM(_ n: Int) -> Data {
         injected = ""
         onUpdate = nil
     }
+}
+
+@MainActor private final class MALocalQueue {
+    private var values: [MALocal]
+    init(_ values: [MALocal]) { self.values = values }
+    func next() -> LocalTranscribing { values.removeFirst() }
 }
 
 @MainActor struct ModeAInjectionTests {
@@ -135,8 +143,10 @@ private func syntheticPCM(_ n: Int) -> Data {
                         local: MALocal, pcm: Data) async throws -> String {
         try verifyMA((route == .primaryLocal) == (cloud == .none))
         try verifyMA(!pcm.isEmpty && local.replay == route.replay)
-        take.effectiveMode = route.replay ? cloud.mode : .local
-        take.local = local
+        if route.replay {
+            take.effectiveMode = cloud.mode
+            take.local = local
+        }
         let (stream, output) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(480))
         let split = min(pcm.count, 1_600)
         output.yield(pcm.subdata(in: 0..<split))
@@ -152,8 +162,6 @@ private func syntheticPCM(_ n: Int) -> Data {
         defer { output.finish() }
         if route != .replayAfterSend { drain() }
         if !route.replay {
-            take.fellBackToApple = route == .prepareLocal
-            try await local.start()
             for await chunk in stream {
                 take.audioBackup.append(chunk)
                 try local.appendPCM16(chunk)
@@ -220,9 +228,15 @@ private func syntheticPCM(_ n: Int) -> Data {
             : symbol(0x3042) + symbol(32) + symbol(0x3044)
         let pcm = kind == .nearSilence ? Data(count: 6_402) : syntheticPCM(6_402)
         let local = MALocal(backend, replay: route.replay, raw: content)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        var environment = VoiceController.PreparationEnvironment()
+        environment.loadKeyForUse = { _ in nil }
+        environment.makeLocalTranscriber = { local }
+        let controller = VoiceController(preparation: environment, storageDirectory: root)
         var trace = MATrace()
         var queue = OrderedResultBuffer<String>()
         defer {
+            try? FileManager.default.removeItem(at: root)
             trace.end()
             queue.reset()
             take.finished = true
@@ -230,6 +244,13 @@ private func syntheticPCM(_ n: Int) -> Data {
             local.cancel()
         }
         try verifyMA(queue.begin(take.id))
+        if !route.replay {
+            let mode = try await controller.prepareRecognizer(take)
+            try verifyMA(mode == .local && take.effectiveMode == .local)
+            try verifyMA(take.local === local && take.appleAttempted)
+            try verifyMA(take.fellBackToApple == (route == .prepareLocal))
+            try verifyMA(take.usedMode == RecognitionMode.local.label)
+        }
         let raw = try await inject(route, cloud: cloud, take: take, local: local, pcm: pcm)
         try verifyMA(local.matches(pcm) && raw.utf8.elementsEqual(content.utf8))
         try verifyMA(take.transcriptSource == (route == .primaryLocal ? .onDevice : .onDeviceRescue))
@@ -375,12 +396,19 @@ private func syntheticPCM(_ n: Int) -> Data {
     }
 
     @Test func oldAttemptWhileNextTakeIsSpeakingAndLateCallbacks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let earlier = makeTake(.gemini), later = makeTake(.none)
         let old = MALocal(.analyzer, replay: false, raw: symbol(0x2605))
         let fresh = MALocal(.legacy, replay: false, raw: symbol(0x2606))
         let next = MALocal(.analyzer, replay: false, raw: symbol(0x25cb))
+        let sources = MALocalQueue([old, fresh, next])
+        var environment = VoiceController.PreparationEnvironment()
+        environment.loadKeyForUse = { _ in nil }
+        environment.makeLocalTranscriber = { sources.next() }
+        let controller = VoiceController(preparation: environment, storageDirectory: root)
         var queue = OrderedResultBuffer<String>()
         defer {
+            try? FileManager.default.removeItem(at: root)
             queue.reset()
             earlier.releaseResources()
             later.releaseResources()
@@ -388,25 +416,18 @@ private func syntheticPCM(_ n: Int) -> Data {
             fresh.cancel()
             next.cancel()
         }
-        func install(_ source: MALocal, _ take: DictationTake) {
-            take.local = source
-            source.onUpdate = { [weak take, weak source] update in
-                guard let take, let source, take.local === source, !take.finished else { return }
-                take.partialText = update.text
-            }
-        }
         try verifyMA(queue.begin(earlier.id))
-        try await old.start()
-        install(old, earlier)
+        let firstMode = try await controller.prepareRecognizer(earlier)
+        try verifyMA(firstMode == .local && earlier.local === old && earlier.fellBackToApple)
         let oldCallback = old.onUpdate
         old.cancel()
-        try await fresh.start()
-        install(fresh, earlier)
+        let freshMode = try await controller.prepareRecognizer(earlier)
+        try verifyMA(freshMode == .local && earlier.local === fresh && earlier.fellBackToApple)
         let finalCallback = fresh.onUpdate
         try fresh.appendPCM16(syntheticPCM(3_202))
         try verifyMA(queue.begin(later.id))
-        try await next.start()
-        install(next, later)
+        let nextMode = try await controller.prepareRecognizer(later)
+        try verifyMA(nextMode == .local && later.local === next && !later.fellBackToApple)
         try next.appendPCM16(syntheticPCM(3_200))
         // Earlier has not finalized, next is accepting PCM; interleave callbacks
         // deterministically rather than relying on timeout sleeps.
@@ -472,6 +493,134 @@ private func syntheticPCM(_ n: Int) -> Data {
                 try verifyMA(take.audioIntegrity.droppedChunks == max(0, frames - 480))
                 try verifyMA(rescues == (permitted ? 1 : 0) && finishes == 0)
             }
+        }
+    }
+
+    @Test func emptyWhitespaceAndUncertainTranscriptBoundaries() async throws {
+        try verifyMA(!DiagnosticLog.isEnabled)
+        let whitespace = symbol(32) + symbol(10) + symbol(9)
+        for backend in MABackend.allCases {
+            let empty = MALocal(backend, replay: false, raw: "")
+            defer { empty.cancel() }
+            try await empty.start()
+            var rejectedEmpty = false
+            do {
+                _ = try await empty.endAudioAndAwaitFinal()
+            } catch AppleLocalTranscriber.LocalError.empty {
+                rejectedEmpty = true
+            }
+            try verifyMA(rejectedEmpty)
+
+            let local = MALocal(backend, replay: false, raw: whitespace)
+            defer { local.cancel() }
+            try await local.start()
+            let result = try await local.endAudioAndAwaitFinal()
+            try verifyMA(result == whitespace)
+            var rejectedWhitespace = false
+            do {
+                try VoiceController.validateFinalTranscript(result)
+            } catch AppleLocalTranscriber.LocalError.empty {
+                rejectedWhitespace = true
+            }
+            try verifyMA(rejectedWhitespace)
+        }
+
+        let uncertain = evidence(.uncertain, pcm: syntheticPCM(6_402))
+        try verifyMA(uncertain.classification == .uncertain)
+        let hasTranscript = !whitespace.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        try verifyMA(!hasTranscript)
+        try verifyMA(AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .cloud,
+                                                        hasTranscript: hasTranscript))
+        try verifyMA(AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .onDeviceRescue,
+                                                        hasTranscript: hasTranscript))
+        try verifyMA(!AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .cloud,
+                                                         hasTranscript: true))
+        try verifyMA(!AudioActivityPolicy.requiresReview(uncertain, transcriptSource: .onDeviceRescue,
+                                                         hasTranscript: true))
+    }
+
+    @Test func transcribeLiveCancellationAndFinishedFailureBoundaries() async throws {
+        try verifyMA(!DiagnosticLog.isEnabled)
+        enum Boundary {
+            case finishedSend
+            case finishedFinish
+            case cancelledSend
+            case cancelledFinish
+            case finishedDuringConsumption
+            case cancelledDuringConsumption
+        }
+
+        for boundary: Boundary in [
+            .finishedSend,
+            .finishedFinish,
+            .cancelledSend,
+            .cancelledFinish,
+            .finishedDuringConsumption,
+            .cancelledDuringConsumption
+        ] {
+            let take = makeTake(.gemini)
+            let (stream, output) = AsyncStream<Data>.makeStream()
+            output.yield(syntheticPCM(1_600))
+            switch boundary {
+            case .finishedDuringConsumption, .cancelledDuringConsumption:
+                output.yield(syntheticPCM(1_600))
+            case .finishedSend, .finishedFinish, .cancelledSend, .cancelledFinish:
+                break
+            }
+            output.finish()
+
+            take.captureDrainedCleanly = true
+            take.stoppingAt = Date()
+
+            let (cancelled, rescues) = await Task { @MainActor () -> (Bool, Int) in
+                var rescues = 0
+                do {
+                    _ = try await take.transcribeLive(
+                        stream,
+                        cloudEngine: .gemini,
+                        send: { _ in
+                            switch boundary {
+                            case .finishedSend:
+                                take.finished = true
+                                throw VoiceController.AppError.connectionLost
+                            case .cancelledSend:
+                                withUnsafeCurrentTask { $0?.cancel() }
+                                throw VoiceController.AppError.connectionLost
+                            case .finishedDuringConsumption:
+                                take.finished = true
+                            case .cancelledDuringConsumption:
+                                withUnsafeCurrentTask { $0?.cancel() }
+                            case .finishedFinish, .cancelledFinish:
+                                break
+                            }
+                        },
+                        finish: {
+                            switch boundary {
+                            case .finishedFinish:
+                                take.finished = true
+                            case .cancelledFinish:
+                                withUnsafeCurrentTask { $0?.cancel() }
+                            case .finishedSend, .cancelledSend, .finishedDuringConsumption, .cancelledDuringConsumption:
+                                break
+                            }
+                            throw VoiceController.AppError.connectionLost
+                        },
+                        rescue: {
+                            rescues += 1
+                            return symbol(0x2606)
+                        }
+                    )
+                    return (false, rescues)
+                } catch is CancellationError {
+                    return (true, rescues)
+                } catch {
+                    return (false, rescues)
+                }
+            }.value
+
+            try verifyMA(cancelled && rescues == 0 && take.successfulEngine == nil)
+            take.finished = true
+            take.releaseResources()
         }
     }
 }

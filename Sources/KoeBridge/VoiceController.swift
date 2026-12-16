@@ -1896,6 +1896,12 @@ import KoeBridgeEngines
         }
     }
 
+    static func validateFinalTranscript(_ result: String) throws {
+        guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AppleLocalTranscriber.LocalError.empty(nil)
+        }
+    }
+
     private func transmit(_ stream: AsyncStream<Data>, take: DictationTake) async {
         do {
             let mode = try await prepareRecognizer(take)
@@ -1938,9 +1944,7 @@ import KoeBridgeEngines
                 take.successfulEngine = .local
             }
             guard !take.finished, !Task.isCancelled else { return }
-            guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw AppleLocalTranscriber.LocalError.empty(nil)
-            }
+            try Self.validateFinalTranscript(result)
             // The capture-stop hold was provisional: a non-empty cloud
             // transcript corroborates speech on its own, while near-silence
             // and missing evidence stay fail-closed for every engine.
