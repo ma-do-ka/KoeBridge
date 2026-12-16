@@ -725,7 +725,7 @@ import KoeBridgeEngines
                 japaneseHint: { self.japaneseHint },
                 makeAmiVoice: { self.makeAmiVoiceConnectionInstance(apiKey: $0, engine: self.amiVoiceEngine, vocabulary: self.currentAudioVocabulary) },
                 recordExists: { self.historyStore.entries.contains(where: { $0.id == record.id }) },
-                append: { self.historyStore.appendRetranscription(record.id, result: .init(engine: engine.label, text: $0)) },
+                append: { self.historyStore.appendRetranscription(record.id, result: $0) },
                 setRecordID: { self.replayRecordID = $0 },
                 setStatus: { self.replayStatus = $0 }
             )
@@ -1934,8 +1934,7 @@ import KoeBridgeEngines
                 }
                 guard !take.finished, !Task.isCancelled else { return }
                 guard take.audioIntegrity.droppedChunks == 0 else { throw AppError.audioDropped }
-                result = try await recognizer.endAudioAndAwaitFinal()
-                take.successfulEngine = .local
+                result = try await take.finishLocalDictation(using: recognizer)
             }
             guard !take.finished, !Task.isCancelled else { return }
             guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

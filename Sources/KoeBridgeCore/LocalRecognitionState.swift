@@ -22,6 +22,8 @@ public struct LocalRecognitionState: Sendable {
     public private(set) var preview = RecognitionPreview()
     public private(set) var failure: String?
 
+    /// Set only by the analyzer after both acknowledgements, not by provider errors.
+    public private(set) var hasUnconfirmedTail = false
     private var resultsEnded = false
     private var finalizeSucceeded = false
 
@@ -36,7 +38,16 @@ public struct LocalRecognitionState: Sendable {
         case .finalizeSucceeded: finalizeSucceeded = true
         }
         guard resultsEnded && finalizeSucceeded else { return false }
-        return receiveSegment("", finalized: true, completesRequest: true)
+        // Transport completion does not finalize the last hypothesis.
+        guard preview.volatileTail.allSatisfy(\.isWhitespace) else {
+            hasUnconfirmedTail = true
+            receiveFailure("末尾が未確定のため、自動入力を中止しました")
+            return false
+        }
+        transcript = preview.finalizedPrefix
+        preview = RecognitionPreview(finalizedPrefix: transcript)
+        phase = .completed
+        return true
     }
 
     public var acceptsAudio: Bool { phase == .recognizing }
@@ -75,10 +86,10 @@ public struct LocalRecognitionState: Sendable {
     /// Segment finals append; hypotheses replace only the volatile tail.
     /// Request completion folds the supplied last tail into the prefix.
     /// A finalized segment replaces the previous hypothesis, including an empty
-    /// final at stream end; only provider-final text then remains accepted.
+    /// provider final. An analyzer stream closure is not a provider final.
     @discardableResult public mutating func receiveSegment(_ text: String, finalized: Bool,
                                                           completesRequest: Bool = false) -> Bool {
-        guard acceptsUpdates else { return false }
+        guard acceptsUpdates, !resultsEnded else { return false }
         var prefix = preview.finalizedPrefix
         var tail = text
         if finalized { prefix += text; tail = "" }
