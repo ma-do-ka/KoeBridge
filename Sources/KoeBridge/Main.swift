@@ -710,7 +710,7 @@ enum ApplicationRelauncher {
             (.translateSelection, controller.translateShortcut),
             (.fixLastInput, controller.fixLastShortcut)
         ]
-        guard !bindings.contains(where: { $0.0 != action && $0.1 == choice }) else { return false }
+        guard InternalShortcutConflict.owners(of: choice, excluding: action, in: bindings).isEmpty else { return false }
         if activeChoice == choice && !rearm { return true }
         operationPressDown = false
         policy.reset()

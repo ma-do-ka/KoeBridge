@@ -98,4 +98,20 @@ enum RecordingShortcut: String, CaseIterable, Identifiable {
         }
     }
 }
+
+/// Fixed, typed bindings only. nil means unassigned, not a key shared by
+/// every disabled action. No event tap, OS registration or preferences read.
+enum InternalShortcutConflict {
+    static func owners(
+        of proposed: RecordingShortcut?,
+        excluding target: ShortcutAction,
+        in bindings: [(ShortcutAction, RecordingShortcut?)]
+    ) -> [ShortcutAction] {
+        guard let proposed else { return [] }
+        return bindings.compactMap { action, current in
+            guard action != target, current == proposed else { return nil }
+            return action
+        }
+    }
+}
 #endif
