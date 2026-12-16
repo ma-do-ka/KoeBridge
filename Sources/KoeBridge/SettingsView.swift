@@ -39,6 +39,7 @@ struct SettingsView: View {
     @State private var confirmDeleteAmiVoiceKey = false
     @State private var navigation = SettingsNavigation()
     @State private var searchText = ""
+    @State private var recentSettings = RecentlyOpenedSettings()
     @State private var generalPermissionCheckedAt: Date?
 
     init(controller: VoiceController, guide: PermissionGuide) {
@@ -209,8 +210,39 @@ struct SettingsView: View {
     private func openFirstSearchResult() {
         guard let result = SettingsSearchCatalog.find(
             searchText, developerToolsUnlocked: developerToolsUnlocked).first else { return }
-        focus(result)
+        rememberSearchDestination(result)
+    }
+
+    private func rememberSearchDestination(_ entry: SettingsSearchEntry) {
+        guard entry.section.isAvailable(developerToolsUnlocked: developerToolsUnlocked) else { return }
+        focus(entry)
+        recentSettings.remember(entry.id)
         searchText = ""
+    }
+
+    private var recentMenu: some View {
+        Menu("最近開いた設定") {
+            if recentSettings.entries.isEmpty {
+                Text("検索から開いた項目がここに並びます")
+            } else {
+                ForEach(recentSettings.entries) { entry in
+                    Button {
+                        rememberSearchDestination(entry)
+                    } label: {
+                        let title = entry.title + "（" + entry.section.title + "）"
+                        if navigation.focusRequest?.id == entry.id {
+                            Label(title + "・選択中", systemImage: "checkmark")
+                        } else {
+                            Text(title)
+                        }
+                    }
+                }
+                Divider()
+                Button("この一覧を消す") { recentSettings.clear() }
+            }
+        }
+        .accessibilityHint("この画面で検索から開いた設定を最大4件表示します。検索語は保存しません")
+        .padding(.horizontal, 14)
     }
 
     private func go(_ section: SettingsSection) {
@@ -298,6 +330,7 @@ struct SettingsView: View {
             SettingsIndicatedScrollView {
                 VStack(alignment: .leading, spacing: 17) {
                     if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        recentMenu
                         sidebarGroup("基本", pages: [.general, .voice, .gemini, .amivoice, .shortcuts, .profiles])
                         Divider().padding(.horizontal, 16)
                         sidebarGroup("データと安全", pages: [.history, .permissions])
@@ -322,8 +355,7 @@ struct SettingsView: View {
                         } else {
                             ForEach(results) { result in
                                 Button {
-                                    focus(result)
-                                    searchText = ""
+                                    rememberSearchDestination(result)
                                 } label: {
                                     HStack(spacing: 10) {
                                         SettingsCategoryIcon(section: result.section, size: 27)
