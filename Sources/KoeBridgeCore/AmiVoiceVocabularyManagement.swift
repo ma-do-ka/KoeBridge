@@ -746,7 +746,7 @@ public final class AmiVoiceVocabularyManagement: @unchecked Sendable {
     }
 
     public func syncNow(for key: AmiVoiceDictionaryProfileKey) async -> AmiVoiceDictionarySyncOutcome {
-        await engine.syncNow(for: key, trigger: .userAction)
+        await engine.resumeManuallyHeldSync(for: key)
     }
 
     public func syncSnapshots(for key: AmiVoiceDictionaryProfileKey) async -> [AmiVoiceDictionarySyncSnapshot] {

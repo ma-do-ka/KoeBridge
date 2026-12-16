@@ -268,6 +268,11 @@ public actor AmiVoiceDictionarySyncEngine {
         await performSync(for: key, trigger: trigger, forceUpload: trigger == .userAction)
     }
 
+    /// The user's explicit sync-now action may resume a manually held profile.
+    public func resumeManuallyHeldSync(for key: AmiVoiceDictionaryProfileKey) async -> AmiVoiceDictionarySyncOutcome {
+        await performSync(for: key, trigger: .userAction, forceUpload: true, resumeManualHold: true)
+    }
+
     /// U-02 path for the correction monitor: an immediate send that is allowed
     /// to overwrite with an EMPTY set. B-1's empty-send guard protects against
     /// repeating a failing set; a monitored quarantine instead needs the empty
@@ -340,7 +345,7 @@ public actor AmiVoiceDictionarySyncEngine {
     /// exposed retry entry point; automatic retry falls out of the dirty rows
     /// on the next normal trigger.
     public func retryPendingRollbackReflection(for key: AmiVoiceDictionaryProfileKey) async -> AmiVoiceDictionarySyncOutcome {
-        await performSync(for: key, trigger: .userAction, forceUpload: true)
+        await performSync(for: key, trigger: .userAction, forceUpload: true, resumeManualHold: true)
     }
 
     /// Per-profile rollback (U-05): restores the syncable set of `key` to the
@@ -507,7 +512,7 @@ public actor AmiVoiceDictionarySyncEngine {
             return AmiVoiceDictionarySyncOutcome(kind: .storeFailure, profileKey: key, timestamp: now())
         }
         // A launch GET could clear the hold or lead directly to an overwrite.
-        if profile.manualIssueCode == AmiVoiceDictionaryManualIssue.unclassified.rawValue {
+        if profile.manualIssueCode != nil {
             return .init(kind: .temporaryFailure, profileKey: key, timestamp: now())
         }
         if profile.authenticationBlocked {
@@ -722,7 +727,8 @@ public actor AmiVoiceDictionarySyncEngine {
         trigger: AmiVoiceDictionarySyncTrigger,
         forceUpload: Bool,
         rollbackSourceSnapshotID: UUID? = nil,
-        allowEmptyOverwrite: Bool = false
+        allowEmptyOverwrite: Bool = false,
+        resumeManualHold: Bool = false
     ) async -> AmiVoiceDictionarySyncOutcome {
         guard store.automaticSyncEnabled else {
             return AmiVoiceDictionarySyncOutcome(kind: .disabled, profileKey: key, timestamp: now())
@@ -732,12 +738,14 @@ public actor AmiVoiceDictionarySyncEngine {
         }
         defer { inFlight.remove(key) }
         return await performReservedSync(for: key, trigger: trigger, forceUpload: forceUpload,
-            rollbackSourceSnapshotID: rollbackSourceSnapshotID, allowEmptyOverwrite: allowEmptyOverwrite)
+            rollbackSourceSnapshotID: rollbackSourceSnapshotID, allowEmptyOverwrite: allowEmptyOverwrite,
+            resumeManualHold: resumeManualHold)
     }
 
     private func performReservedSync(
         for key: AmiVoiceDictionaryProfileKey, trigger: AmiVoiceDictionarySyncTrigger, forceUpload: Bool,
         rollbackSourceSnapshotID: UUID? = nil, allowEmptyOverwrite: Bool = false,
+        resumeManualHold: Bool = false,
         recovery: Recovery? = nil
     ) async -> AmiVoiceDictionarySyncOutcome {
         guard !Task.isCancelled, store.pendingReflection(key) == recovery?.generation else {
@@ -749,10 +757,10 @@ public actor AmiVoiceDictionarySyncEngine {
         guard var profile = ensureProfile(for: key) else {
             return AmiVoiceDictionarySyncOutcome(kind: .storeFailure, profileKey: key, timestamp: now())
         }
-        // Background transitions also use .userAction (unforced), as does
-        // the correction monitor (forced, but permits an empty overwrite).
-        let manualRetry = trigger == .userAction && forceUpload && !allowEmptyOverwrite
-        if !manualRetry, profile.manualIssueCode == AmiVoiceDictionaryManualIssue.unclassified.rawValue {
+        // .userAction is also used by background and entry-edit callers.
+        // Only explicit resume, recovery, delete-all, and rollback bypass a hold.
+        if profile.manualIssueCode != nil, !resumeManualHold, recovery == nil,
+           trigger != .deleteAll, trigger != .rollback {
             return .init(kind: .temporaryFailure, profileKey: key, timestamp: now())
         }
         if (trigger == .userAction || trigger == .launch || trigger == .deleteAll || trigger == .rollback) && profile.authenticationBlocked {

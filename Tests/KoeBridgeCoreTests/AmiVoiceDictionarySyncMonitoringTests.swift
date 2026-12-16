@@ -238,9 +238,86 @@ struct AmiVoiceDictionarySyncMonitoringTests {
         #expect(await engine.resyncAfterMonitoredQuarantine(for: f.key).kind == .temporaryFailure)
         #expect(await engine.status(for: f.key).manualIssue == .unclassified)
         #expect(f.transport.calls.map(\.method) == ["POST"])
-        #expect(await engine.syncNow(for: f.key).kind == .success)
+        #expect(await engine.resumeManuallyHeldSync(for: f.key).kind == .success)
         #expect(await engine.status(for: f.key).manualIssue == nil)
         #expect(f.transport.calls.map(\.method) == ["POST", "POST"])
+    }
+
+    @Test func everyManualIssueBlocksAutomaticTransport() async throws {
+        let failures: [AmiVoiceDictionaryTransportError?] = [
+            .malformedResponse, .temporary(.unexpectedStatus(302)), .temporary(.cancelled), nil
+        ]
+        for failure in failures {
+            let f = try makeMonitoringFixture()
+            defer { f.cleanup() }
+            try await prepareRejection(f)
+            if let failure {
+                f.transport.replaceHandler = { _ in throw failure }
+                #expect(await f.engine.syncNow(for: f.key).kind == .temporaryFailure)
+                #expect(!Task.isCancelled)
+            } else {
+                #expect(await f.engine.syncNow(for: f.key).kind == .success)
+                var profiles = f.store.loadProfiles()
+                let index = try #require(profiles.indices.first)
+                profiles[index].manualIssueCode = "later-code"
+                profiles[index].lastResult = .temporaryFailure
+                profiles[index].lastErrorClass = .unknown
+                _ = f.store.saveProfiles(profiles)
+            }
+            #expect(f.store.profile(for: f.key)?.manualIssueCode != nil)
+            f.transport.replaceHandler = nil
+            let callCount = f.transport.calls.count
+            #expect(await f.engine.performLaunchConsistencyPass(for: f.key).kind == .temporaryFailure)
+            for trigger in [AmiVoiceDictionarySyncTrigger.debounced, .retry, .launch] {
+                #expect(await f.engine.syncNow(for: f.key, trigger: trigger).kind == .temporaryFailure)
+            }
+            #expect(await f.engine.resyncAfterMonitoredQuarantine(for: f.key).kind == .temporaryFailure)
+            #expect(f.transport.calls.count == callCount)
+        }
+    }
+
+    @Test func deleteAllAndRollbackCanCrossManualHold() async throws {
+        let deletion = try makeMonitoringFixture()
+        defer { deletion.cleanup() }
+        try await prepareRejection(deletion)
+        deletion.transport.replaceHandler = { _ in throw AmiVoiceDictionaryTransportError.unclassified }
+        #expect(await deletion.engine.syncNow(for: deletion.key).kind == .temporaryFailure)
+        #expect(deletion.store.profile(for: deletion.key)?.manualIssueCode != nil)
+        deletion.transport.replaceHandler = nil
+        let deleteCallCount = deletion.transport.calls.count
+        #expect(await deletion.engine.deleteAllServerWords(for: deletion.key).kind == .success)
+        #expect(deletion.transport.calls.count > deleteCallCount)
+        #expect(deletion.transport.calls.last?.method == "POST")
+
+        let rollback = try makeMonitoringFixture()
+        defer { rollback.cleanup() }
+        try await prepareRejection(rollback)
+        #expect(await rollback.engine.syncNow(for: rollback.key).kind == .success)
+        let snapshot = try #require(rollback.store.snapshots(for: rollback.key).first)
+        rollback.transport.replaceHandler = { _ in throw AmiVoiceDictionaryTransportError.unclassified }
+        #expect(await rollback.engine.syncNow(for: rollback.key).kind == .temporaryFailure)
+        #expect(rollback.store.profile(for: rollback.key)?.manualIssueCode != nil)
+        rollback.transport.replaceHandler = nil
+        let rollbackCallCount = rollback.transport.calls.count
+        _ = await rollback.engine.rollbackProfile(for: rollback.key, toSnapshotID: snapshot.id)
+        #expect(rollback.transport.calls.count > rollbackCallCount)
+        #expect(rollback.transport.calls.last?.method == "POST")
+    }
+
+    @Test func onlyExplicitSyncNowResumesManualHold() async throws {
+        let f = try makeMonitoringFixture()
+        defer { f.cleanup() }
+        try await prepareRejection(f)
+        f.transport.replaceHandler = { _ in throw AmiVoiceDictionaryTransportError.unclassified }
+        #expect(await f.engine.syncNow(for: f.key).kind == .temporaryFailure)
+        #expect(f.store.profile(for: f.key)?.manualIssueCode != nil)
+        f.transport.replaceHandler = nil
+        let callCount = f.transport.calls.count
+        #expect(await f.engine.syncNow(for: f.key).kind == .temporaryFailure)
+        #expect(f.transport.calls.count == callCount)
+        #expect(await f.engine.resumeManuallyHeldSync(for: f.key).kind == .success)
+        #expect(f.transport.calls.count > callCount)
+        #expect(f.store.profile(for: f.key)?.manualIssueCode == nil)
     }
 
     @Test func receiptOwnershipAndManualRecoveryAreSingleUse() async throws {

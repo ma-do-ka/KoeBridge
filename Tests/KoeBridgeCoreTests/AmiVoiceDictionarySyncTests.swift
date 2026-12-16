@@ -159,7 +159,7 @@ struct AmiVoiceDictionarySyncTests {
             let readStatus = await engine.status(for: key)
             #expect(readStatus.manualIssue == issue)
             wire.replaceHandler = { _ in throw failure }
-            let post = await engine.syncNow(for: key)
+            let post = await engine.resumeManuallyHeldSync(for: key)
             #expect(post.kind == .temporaryFailure)
             #expect(wire.calls.map(\.method) == ["GET", "POST"])
             let held = await engine.status(for: key)
@@ -169,7 +169,7 @@ struct AmiVoiceDictionarySyncTests {
             #expect(held.pendingCount == 1)
             #expect(held.quarantinedCount == 0)
             wire.replaceHandler = nil
-            let retried = await engine.syncNow(for: key)
+            let retried = await engine.resumeManuallyHeldSync(for: key)
             #expect(retried.kind == .success)
             let resumed = await engine.status(for: key)
             #expect(resumed.manualIssue == nil)
