@@ -9,7 +9,7 @@ final class SupportSnapshotTests: XCTestCase {
                 let item = SupportSnapshot(engine: engine, automatic: mask & 1 != 0, pending: mask & 2 != 0,
                             recording: mask & 4 != 0, meeting: mask & 8 != 0, replay: mask & 16 != 0, historyIssue: mask & 32 != 0)
                 XCTAssertEqual(item.text.split(separator: "\n").count, 8)
-                XCTAssertTrue(item.text.hasPrefix("KoeBridge support v1\nengine=" + engine.rawValue + "\n"))
+                XCTAssertTrue(item.text.hasPrefix("KoeBridge support v1\nconfigured_engine=" + engine.rawValue + "\n"))
                 XCTAssertTrue(item.text.hasSuffix(mask & 32 != 0 ? "=yes" : "=no"))
                 outputs.insert(item.text)
             }
