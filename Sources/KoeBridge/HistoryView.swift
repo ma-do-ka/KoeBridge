@@ -11,6 +11,7 @@ struct HistoryView: View {
     @State private var query = ""
     @State private var copyDraft: TranscriptRecord?
     @State private var learningRecord: TranscriptRecord?
+    @State private var showMeetings = false
 
     private struct SearchKey: Equatable {
         let revision: UInt64
@@ -47,6 +48,8 @@ struct HistoryView: View {
                      : "保存した文章：\(controller.savedHistoryCount) / \(RecentTranscriptArchive.maximumRecords)件")
                     .font(.headline)
                 Spacer()
+                Button("会議…") { showMeetings = true }
+                    .accessibilityLabel("会議の検索・書き出し・再開")
                 Text("直近\(RecentTranscriptArchive.maximumRecords)件を保存。音声保存は個別設定・APIキーは履歴に保存しません")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -217,6 +220,7 @@ struct HistoryView: View {
         .sheet(item: $learningRecord) { record in
             HistoryLearningEditor(controller: controller, record: record)
         }
+        .sheet(isPresented: $showMeetings) { MeetingShelfView(controller: controller) }
         .alert("文字起こし履歴をすべて削除しますか？", isPresented: $confirmDeleteAll) {
             Button("削除", role: .destructive) { controller.clearHistory(); selectedID = nil }
             Button("キャンセル", role: .cancel) {}

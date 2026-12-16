@@ -21,6 +21,7 @@ struct SettingsPrivacyPage: View {
                 MeetingAndRetentionSettings(showMeeting: false).settingsTarget("retention")
                 UsageMonitorView(controller: controller, focusRequest: focusRequest)
                 ProtectedAppsSettings(controller: controller)
+                PreferenceTransferView(controller: controller)
                 GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
                         SettingsRow("保存件数：\(historyCount) / \(RecentTranscriptArchive.maximumRecords)件",

@@ -49,6 +49,7 @@ Sources/KoeBridge/LoginItemManager.swift
 Sources/KoeBridge/Main.swift
 Sources/KoeBridge/MeetingAndRetentionSettings.swift
 Sources/KoeBridge/MeetingSession.swift
+Sources/KoeBridge/MeetingShelfView.swift
 Sources/KoeBridge/MicrophoneCapture.swift
 Sources/KoeBridge/MicrophoneDevices.swift
 Sources/KoeBridge/MicrophoneNoticeBindings.swift
@@ -58,7 +59,9 @@ Sources/KoeBridge/MicrophoneWarmKeeper.swift
 Sources/KoeBridge/MouseShortcutMonitor.swift
 Sources/KoeBridge/OutputVolumeGuard.swift
 Sources/KoeBridge/OutputVolumeHAL.swift
+Sources/KoeBridge/PreferenceTransferView.swift
 Sources/KoeBridge/PreviewView.swift
+Sources/KoeBridge/ProfileTypingTrial.swift
 Sources/KoeBridge/RecordingShortcut.swift
 Sources/KoeBridge/RetainedAudioStore.swift
 Sources/KoeBridge/SettingsAmiVoicePage.swift
@@ -79,6 +82,7 @@ Sources/KoeBridge/SettingsView.swift
 Sources/KoeBridge/SettingsVocabularyEditor.swift
 Sources/KoeBridge/SettingsVocabularyManagement.swift
 Sources/KoeBridge/SettingsVoicePage.swift
+Sources/KoeBridge/SnippetDryRunView.swift
 Sources/KoeBridge/StatusPopoverView.swift
 Sources/KoeBridge/SupportSnapshotView.swift
 Sources/KoeBridge/SystemAudioCapture.swift
@@ -110,6 +114,7 @@ Sources/KoeBridgeCore/DeveloperToolsUnlock.swift
 Sources/KoeBridgeCore/DiagnosticFileStore.swift
 Sources/KoeBridgeCore/DiagnosticLogPolicy.swift
 Sources/KoeBridgeCore/DirectInputObservation.swift
+Sources/KoeBridgeCore/EnglishFirstRun.swift
 Sources/KoeBridgeCore/FinalizationPolicy.swift
 Sources/KoeBridgeCore/FirstRunChecklist.swift
 Sources/KoeBridgeCore/GeminiPostProcessWire.swift
@@ -131,6 +136,7 @@ Sources/KoeBridgeCore/LearnedTerms.swift
 Sources/KoeBridgeCore/LocalDiagnostics.swift
 Sources/KoeBridgeCore/LocalRecognitionState.swift
 Sources/KoeBridgeCore/LoginItemRegistrationPolicy.swift
+Sources/KoeBridgeCore/MeetingShelf.swift
 Sources/KoeBridgeCore/MeetingTranscript.swift
 Sources/KoeBridgeCore/MicWarmPolicy.swift
 Sources/KoeBridgeCore/MicrophoneNotice.swift
@@ -149,6 +155,8 @@ Sources/KoeBridgeCore/OverlayFeedback.swift
 Sources/KoeBridgeCore/PCM16WAV.swift
 Sources/KoeBridgeCore/PermissionSetupPolicy.swift
 Sources/KoeBridgeCore/PostProcessing.swift
+Sources/KoeBridgeCore/PreferenceTransfer.swift
+Sources/KoeBridgeCore/ProfileTypingPreset.swift
 Sources/KoeBridgeCore/ProtectedApps.swift
 Sources/KoeBridgeCore/ProtectedTextSpans.swift
 Sources/KoeBridgeCore/QuickNoInputPolicy.swift
@@ -162,6 +170,7 @@ Sources/KoeBridgeCore/SettingsNavigation.swift
 Sources/KoeBridgeCore/SettingsUXPolicy.swift
 Sources/KoeBridgeCore/ShortcutActivationPolicy.swift
 Sources/KoeBridgeCore/SignedUpdateConfiguration.swift
+Sources/KoeBridgeCore/SnippetDryRun.swift
 Sources/KoeBridgeCore/Snippets.swift
 Sources/KoeBridgeCore/SourceUpdateCommand.swift
 Sources/KoeBridgeCore/SpeechAdmissionBuffer.swift
@@ -274,6 +283,7 @@ Tests/KoeBridgeCoreTests/DeveloperToolsUnlockTests.swift
 Tests/KoeBridgeCoreTests/DiagnosticLogPolicyTests.swift
 Tests/KoeBridgeCoreTests/DirectInputObservationTests.swift
 Tests/KoeBridgeCoreTests/DirectTypingPlanTests.swift
+Tests/KoeBridgeCoreTests/EnglishFirstRunTests.swift
 Tests/KoeBridgeCoreTests/FirstRunChecklistTests.swift
 Tests/KoeBridgeCoreTests/GD308Fixture.swift
 Tests/KoeBridgeCoreTests/GeminiFailureTests.swift
@@ -293,6 +303,7 @@ Tests/KoeBridgeCoreTests/LocalDiagnosticsTests.swift
 Tests/KoeBridgeCoreTests/LocalRecognitionStateTests.swift
 Tests/KoeBridgeCoreTests/LoginItemRegistrationPolicyTests.swift
 Tests/KoeBridgeCoreTests/MeetingRetentionTests.swift
+Tests/KoeBridgeCoreTests/MeetingShelfTests.swift
 Tests/KoeBridgeCoreTests/MicWarmPolicyTests.swift
 Tests/KoeBridgeCoreTests/MicrophoneNoticeTests.swift
 Tests/KoeBridgeCoreTests/MicrophonePreparationDiagnosticsTests.swift
@@ -308,6 +319,8 @@ Tests/KoeBridgeCoreTests/OverlayFeedbackTests.swift
 Tests/KoeBridgeCoreTests/PermissionSetupPolicyTests.swift
 Tests/KoeBridgeCoreTests/PersistenceRecoveryTests.swift
 Tests/KoeBridgeCoreTests/PostProcessingTests.swift
+Tests/KoeBridgeCoreTests/PreferenceTransferTests.swift
+Tests/KoeBridgeCoreTests/ProfileTypingPresetTests.swift
 Tests/KoeBridgeCoreTests/ProtectedAppsTests.swift
 Tests/KoeBridgeCoreTests/RecentHistoryMenuPolicyTests.swift
 Tests/KoeBridgeCoreTests/RecentTranscriptArchiveTests.swift
@@ -320,6 +333,7 @@ Tests/KoeBridgeCoreTests/SettingsNavigationTests.swift
 Tests/KoeBridgeCoreTests/SettingsPersistenceTests.swift
 Tests/KoeBridgeCoreTests/SettingsUXPolicyTests.swift
 Tests/KoeBridgeCoreTests/ShortcutActivationPolicyTests.swift
+Tests/KoeBridgeCoreTests/SnippetDryRunTests.swift
 Tests/KoeBridgeCoreTests/SnippetExpanderTests.swift
 Tests/KoeBridgeCoreTests/SourceUpdateCommandTests.swift
 Tests/KoeBridgeCoreTests/StartupPreviewPolicyTests.swift
@@ -417,6 +431,7 @@ scripts/prepare_signed_updates.sh
 scripts/public_files.txt
 scripts/publish_to_github.sh
 scripts/qa_a1_offline.py
+scripts/qa_b8_offline.py
 scripts/select_signing_identity.sh
 scripts/test_bench_generate_tts.py
 scripts/test_estimate_usage_cost.py
