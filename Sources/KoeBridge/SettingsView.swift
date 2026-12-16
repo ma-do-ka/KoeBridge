@@ -1,7 +1,33 @@
 #if os(macOS)
 import AppKit
+import Accessibility
 import SwiftUI
 import KoeBridgeCore
+
+/// Search input policy belongs to the settings window, not the global menu.
+struct SettingsSearchCursor {
+    static let minimumWindow = NSSize(width: 850, height: 610)
+    private(set) var chosen: String?
+
+    @MainActor static func composing(_ responder: NSResponder?) -> Bool {
+        (responder as? NSTextInputClient)?.hasMarkedText() == true
+    }
+
+    func target(_ entries: [SettingsSearchEntry]) -> SettingsSearchEntry? {
+        entries.first(where: { $0.id == chosen }) ?? entries.first
+    }
+
+    mutating func move(_ step: Int, in entries: [SettingsSearchEntry]) -> String {
+        guard !entries.isEmpty else { chosen = nil; return "検索結果は0件です" }
+        let index = entries.firstIndex(where: { $0.id == chosen }) ?? 0
+        let requested = step == 0 ? 0 : index + (step > 0 ? 1 : -1)
+        let position = min(entries.count - 1, max(0, requested))
+        let entry = entries[position]
+        chosen = entry.id
+        let edge = requested < 0 ? "先頭です。" : (requested >= entries.count ? "最後です。" : "")
+        return "\(edge)\(entries.count)件中\(position + 1)件目、\(entry.title)、\(entry.section.title)"
+    }
+}
 
 /// Owns navigation and window-lived drafts; page views receive their actual
 /// settings dependencies and bindings explicitly.
@@ -40,6 +66,8 @@ struct SettingsView: View {
     @State private var navigation = SettingsNavigation()
     @State private var searchText = ""
     @State private var recentSettings = RecentlyOpenedSettings()
+    @State private var searchCursor = SettingsSearchCursor()
+    @FocusState private var searchFocused: Bool
     @State private var generalPermissionCheckedAt: Date?
 
     init(controller: VoiceController, guide: PermissionGuide) {
@@ -89,7 +117,8 @@ struct SettingsView: View {
             .background(pageBackground)
         }
         .groupBoxStyle(ContrastSettingsGroupBoxStyle(dark: dark))
-        .frame(minWidth: 820, minHeight: 570)
+        // NSWindow owns the minimum *frame*, including its title bar.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .alert("診断ログをすべて削除しますか？", isPresented: $confirmDeleteLog) {
             Button("削除", role: .destructive) {
                 do {
@@ -207,17 +236,62 @@ struct SettingsView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func openFirstSearchResult() {
-        guard let result = SettingsSearchCatalog.find(
-            searchText, developerToolsUnlocked: developerToolsUnlocked).first else { return }
-        rememberSearchDestination(result)
+    private var matches: [SettingsSearchEntry] {
+        SettingsSearchCatalog.find(searchText, developerToolsUnlocked: developerToolsUnlocked)
+    }
+
+    private var composing: Bool {
+        SettingsSearchCursor.composing(NSApp.keyWindow?.firstResponder)
+    }
+
+    private func announce(_ message: String) {
+        if NSWorkspace.shared.isVoiceOverEnabled {
+            AccessibilityNotification.Announcement(message).post()
+        }
+    }
+
+    private func moveSearch(_ step: Int) -> KeyPress.Result {
+        guard !composing, !searchText.allSatisfy(\.isWhitespace) else { return .ignored }
+        announce(searchCursor.move(step, in: matches))
+        return .handled
     }
 
     private func rememberSearchDestination(_ entry: SettingsSearchEntry) {
-        guard entry.section.isAvailable(developerToolsUnlocked: developerToolsUnlocked) else { return }
+        guard !composing, entry.section.isAvailable(developerToolsUnlocked: developerToolsUnlocked) else { return }
+        searchFocused = false
+        searchText = ""
         focus(entry)
         recentSettings.remember(entry.id)
-        searchText = ""
+    }
+
+    private var searchField: some View {
+        TextField("設定を検索", text: $searchText)
+            .textFieldStyle(.plain)
+            .focused($searchFocused)
+            .accessibilityLabel("設定を検索")
+            .accessibilityHint("上下で選択、Returnで開く、Escで検索を終了")
+            .onChange(of: searchFocused) { _, focused in
+                if focused { navigation.select(navigation.selected) }
+            }
+            .onChange(of: searchText) { _, query in
+                searchCursor = SettingsSearchCursor()
+                if !composing, !query.allSatisfy(\.isWhitespace) {
+                    announce(searchCursor.move(0, in: matches))
+                }
+            }
+            .onKeyPress(.downArrow) { moveSearch(1) }
+            .onKeyPress(.upArrow) { moveSearch(-1) }
+            .onKeyPress(.return) {
+                guard !composing else { return .ignored }
+                guard let item = searchCursor.target(matches) else { return moveSearch(0) }
+                rememberSearchDestination(item)
+                return .handled
+            }
+            .onKeyPress(.escape) {
+                guard !composing, !searchText.isEmpty else { return .ignored }
+                searchText = ""
+                return .handled
+            }
     }
 
     private var recentMenu: some View {
@@ -297,16 +371,23 @@ struct SettingsView: View {
             .padding(.bottom, 20)
 
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField("設定を検索", text: $searchText)
-                    .textFieldStyle(.plain)
-                    .accessibilityLabel("設定を検索")
-                    .onSubmit { openFirstSearchResult() }
-                    .onKeyPress(.downArrow) { openFirstSearchResult(); return .handled }
+                Button {
+                    guard !composing else { return }
+                    navigation.select(navigation.selected)
+                    searchFocused = true
+                } label: {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("f", modifiers: .command)
+                .accessibilityLabel("検索欄に移動")
+                .help("設定を検索（⌘F）")
+                searchField
                 if !searchText.isEmpty {
                     Button {
+                        guard !composing else { return }
                         searchText = ""
+                        searchFocused = true
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
@@ -327,58 +408,67 @@ struct SettingsView: View {
             .padding(.horizontal, 13)
             .padding(.bottom, 18)
 
-            SettingsIndicatedScrollView {
-                VStack(alignment: .leading, spacing: 17) {
-                    if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        recentMenu
-                        sidebarGroup("基本", pages: [.general, .voice, .gemini, .amivoice, .shortcuts, .profiles])
-                        Divider().padding(.horizontal, 16)
-                        sidebarGroup("データと安全", pages: [.history, .permissions])
-                        Divider().padding(.horizontal, 16)
-                        sidebarGroup("サポート", pages: [.about])
-                        if developerToolsUnlocked {
+            ScrollViewReader { proxy in
+                SettingsIndicatedScrollView {
+                    VStack(alignment: .leading, spacing: 17) {
+                        if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            recentMenu
+                            sidebarGroup("基本", pages: [.general, .voice, .gemini, .amivoice, .shortcuts, .profiles])
                             Divider().padding(.horizontal, 16)
-                            sidebarGroup("開発ツール", pages: [.bench])
-                        }
-                    } else {
-                        Text("検索結果")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 18)
-                        let results = SettingsSearchCatalog.find(
-                            searchText, developerToolsUnlocked: developerToolsUnlocked)
-                        if results.isEmpty {
-                            Text("一致する設定がありません")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 16)
+                            sidebarGroup("データと安全", pages: [.history, .permissions])
+                            Divider().padding(.horizontal, 16)
+                            sidebarGroup("サポート", pages: [.about])
+                            if developerToolsUnlocked {
+                                Divider().padding(.horizontal, 16)
+                                sidebarGroup("開発ツール", pages: [.bench])
+                            }
                         } else {
-                            ForEach(results) { result in
-                                Button {
-                                    rememberSearchDestination(result)
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        SettingsCategoryIcon(section: result.section, size: 27)
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(result.title).font(.subheadline)
-                                                .fixedSize(horizontal: false, vertical: true)
-                                            Text(result.section.title)
-                                                .font(.caption).foregroundStyle(.secondary)
+                            let results = matches
+                            Text("検索結果 \(results.count)件")
+                                .accessibilityAddTraits(.isHeader)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 18)
+                            if results.isEmpty {
+                                Text("一致する設定がありません")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 16)
+                            } else {
+                                ForEach(results) { result in
+                                    let selected = searchCursor.target(results)?.id == result.id
+                                    Button {
+                                        rememberSearchDestination(result)
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            SettingsCategoryIcon(section: result.section, size: 27)
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                Text(result.title).font(.subheadline)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                                Text(result.section.title)
+                                                    .font(.caption).foregroundStyle(.secondary)
+                                            }
+                                            Spacer(minLength: 0)
                                         }
-                                        Spacer(minLength: 0)
+                                        .padding(.horizontal, 13)
+                                        .padding(.vertical, 7)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(selected ? Color.accentColor.opacity(0.14) : Color.clear)
+                                        .contentShape(Rectangle())
                                     }
-                                    .padding(.horizontal, 13)
-                                    .padding(.vertical, 7)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
+                                    .buttonStyle(.plain)
+                                    .id(result.id)
+                                    .accessibilityAddTraits(selected ? [.isSelected] : [])
+                                    .accessibilityLabel("\(result.title)、\(result.section.title)を開く")
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("\(result.title)、\(result.section.title)を開く")
                             }
                         }
                     }
+                    .padding(.bottom, 20)
                 }
-                .padding(.bottom, 20)
+                .onChange(of: searchCursor.chosen) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .center) }
+                }
             }
         }
         .frame(maxHeight: .infinity, alignment: .topLeading)
