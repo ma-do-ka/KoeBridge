@@ -81,6 +81,7 @@ struct SettingsPrivacyPage: View {
                 } label: {
                     Label("動作記録", systemImage: "stethoscope")
                 }
+                SupportSnapshotView(controller: controller)
                 LocalDiagnosticsSettings(localDiagnosticsEnabled: $localDiagnosticsEnabled,
                                          counterNotice: counterNotice,
                                          requestCounterDeletion: requestCounterDeletion)

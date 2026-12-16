@@ -9,6 +9,7 @@ struct HistoryView: View {
     @State private var showRecovery = false
     @State private var confirmDeleteAll = false
     @State private var query = ""
+    @State private var copyDraft: TranscriptRecord?
     @State private var learningRecord: TranscriptRecord?
 
     private struct SearchKey: Equatable {
@@ -183,6 +184,8 @@ struct HistoryView: View {
                             }
                             HStack {
                                 Spacer()
+                                Button { copyDraft = selected } label: { Image(systemName: "square.and.pencil") }
+                                    .accessibilityLabel("コピー用に編集").help("コピー用に編集")
                                 Button("修正して学習") { learningRecord = selected }
                                 Button("文章をコピー") { controller.copyRecord(selected) }
                                 Button("この文章を削除", role: .destructive) {
@@ -208,6 +211,7 @@ struct HistoryView: View {
             }
         }
         .padding(16)
+        .sheet(item: $copyDraft) { HistoryCopyEditor(controller: controller, original: $0) }
         .frame(minWidth: 650, minHeight: 390)
         .sheet(isPresented: $showRecovery) { TakeRecoveryView(controller: controller) }
         .sheet(item: $learningRecord) { record in

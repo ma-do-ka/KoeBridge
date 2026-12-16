@@ -34,6 +34,7 @@ Sources/KoeBridge/DictationTake.swift
 Sources/KoeBridge/GeminiAudioRechecker.swift
 Sources/KoeBridge/GeminiLivePrewarmer.swift
 Sources/KoeBridge/GeminiTextTransformer.swift
+Sources/KoeBridge/HistoryCopyEditor.swift
 Sources/KoeBridge/HistoryHoverPanel.swift
 Sources/KoeBridge/HistoryReplaySession.swift
 Sources/KoeBridge/HistoryView.swift
@@ -79,6 +80,7 @@ Sources/KoeBridge/SettingsVocabularyEditor.swift
 Sources/KoeBridge/SettingsVocabularyManagement.swift
 Sources/KoeBridge/SettingsVoicePage.swift
 Sources/KoeBridge/StatusPopoverView.swift
+Sources/KoeBridge/SupportSnapshotView.swift
 Sources/KoeBridge/SystemAudioCapture.swift
 Sources/KoeBridge/TakeRecoveryView.swift
 Sources/KoeBridge/TakeStreamingContext.swift
@@ -116,6 +118,7 @@ Sources/KoeBridgeCore/GeminiRecheckWire.swift
 Sources/KoeBridgeCore/GeminiServerFrame.swift
 Sources/KoeBridgeCore/GeminiTransformWire.swift
 Sources/KoeBridgeCore/GeminiWire.swift
+Sources/KoeBridgeCore/HistoryCopyPolicy.swift
 Sources/KoeBridgeCore/HistorySearch.swift
 Sources/KoeBridgeCore/HotKeyPressGate.swift
 Sources/KoeBridgeCore/InputDiagnosticBuffer.swift
@@ -151,6 +154,7 @@ Sources/KoeBridgeCore/ProtectedTextSpans.swift
 Sources/KoeBridgeCore/QuickNoInputPolicy.swift
 Sources/KoeBridgeCore/RecentHistoryMenuPolicy.swift
 Sources/KoeBridgeCore/RecentTranscriptArchive.swift
+Sources/KoeBridgeCore/RecentlyOpenedSettings.swift
 Sources/KoeBridgeCore/ReleaseUpdatePolicy.swift
 Sources/KoeBridgeCore/SentenceSegmenter.swift
 Sources/KoeBridgeCore/SessionTransitions.swift
@@ -163,6 +167,7 @@ Sources/KoeBridgeCore/SourceUpdateCommand.swift
 Sources/KoeBridgeCore/SpeechAdmissionBuffer.swift
 Sources/KoeBridgeCore/SpeechVerification.swift
 Sources/KoeBridgeCore/StartupPreviewPolicy.swift
+Sources/KoeBridgeCore/SupportSnapshot.swift
 Sources/KoeBridgeCore/TakeRecovery.swift
 Sources/KoeBridgeCore/TranscriptAssembler.swift
 Sources/KoeBridgeCore/TranscriptHistoryStore.swift
@@ -276,6 +281,7 @@ Tests/KoeBridgeCoreTests/GeminiFinalizationTests.swift
 Tests/KoeBridgeCoreTests/GeminiPrewarmPolicyTests.swift
 Tests/KoeBridgeCoreTests/GeminiRecheckWireTests.swift
 Tests/KoeBridgeCoreTests/GeminiWireTests.swift
+Tests/KoeBridgeCoreTests/HistoryCopyPolicyTests.swift
 Tests/KoeBridgeCoreTests/HistorySearchTests.swift
 Tests/KoeBridgeCoreTests/HotKeyRecoveryTests.swift
 Tests/KoeBridgeCoreTests/InputDiagnosticTests.swift
@@ -305,6 +311,7 @@ Tests/KoeBridgeCoreTests/PostProcessingTests.swift
 Tests/KoeBridgeCoreTests/ProtectedAppsTests.swift
 Tests/KoeBridgeCoreTests/RecentHistoryMenuPolicyTests.swift
 Tests/KoeBridgeCoreTests/RecentTranscriptArchiveTests.swift
+Tests/KoeBridgeCoreTests/RecentlyOpenedSettingsTests.swift
 Tests/KoeBridgeCoreTests/ReleaseUpdatePolicyTests.swift
 Tests/KoeBridgeCoreTests/ResilienceTests.swift
 Tests/KoeBridgeCoreTests/SentenceSegmenterTests.swift
@@ -317,6 +324,7 @@ Tests/KoeBridgeCoreTests/SnippetExpanderTests.swift
 Tests/KoeBridgeCoreTests/SourceUpdateCommandTests.swift
 Tests/KoeBridgeCoreTests/StartupPreviewPolicyTests.swift
 Tests/KoeBridgeCoreTests/StressTests.swift
+Tests/KoeBridgeCoreTests/SupportSnapshotTests.swift
 Tests/KoeBridgeCoreTests/TakeRecoveryTests.swift
 Tests/KoeBridgeCoreTests/TranscriptRecoveryTests.swift
 Tests/KoeBridgeCoreTests/TranscriptReviewTests.swift
@@ -408,6 +416,7 @@ scripts/package_development_build.sh
 scripts/prepare_signed_updates.sh
 scripts/public_files.txt
 scripts/publish_to_github.sh
+scripts/qa_a1_offline.py
 scripts/select_signing_identity.sh
 scripts/test_bench_generate_tts.py
 scripts/test_estimate_usage_cost.py
