@@ -33,6 +33,8 @@ public enum MatchedBenchmark {
     }
     public struct Result: Equatable, Sendable {
         public fileprivate(set) var missingOrDuplicate = 0
+        /// 記録JSON上のPCM SHA-256またはバイト数が不一致・不正な行数。
+        /// 実PCMの再読込・再検証結果ではない。
         public fileprivate(set) var unverifiedPCM = 0
         public fileprivate(set) var failed = 0
         public fileprivate(set) var eligible = 0
@@ -44,6 +46,8 @@ public enum MatchedBenchmark {
     }
 
     /// Manifest IDs are validated and unique before entering the report builder.
+    /// This compares recorded PCM SHA-256 and byte-count fields only; it does not
+    /// reread PCM. Tampering with or replacing recorded values is not detectable here.
     public static func summarize(ids: Set<String>, left: [Sample], right: [Sample]) -> Result {
         let a = Dictionary(grouping: left, by: \.id)
         let b = Dictionary(grouping: right, by: \.id)

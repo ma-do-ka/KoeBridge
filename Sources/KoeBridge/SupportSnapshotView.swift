@@ -18,7 +18,7 @@ struct SupportSnapshotView: View {
     var body: some View {
         DisclosureGroup("問い合わせ用の診断メモ") {
             VStack(alignment: .leading, spacing: 8) {
-                Text("作成時点の認識方法と動作状態だけをまとめます。音声・本文・アプリ名・ログ・キーは含みません。送信はしません。")
+                Text("グローバル設定の認識方法と動作状態だけをまとめます。実効エンジンは異なる場合があります。音声・本文・アプリ名・ログ・キーは含みません。送信はしません。")
                 Button(snapshot == nil ? "診断メモを作る" : "現在の状態で作り直す") {
                     snapshot = SupportSnapshot(engine: engine, automatic: controller.automaticPaste,
                         pending: controller.hasPendingWork, recording: controller.isRecording,
