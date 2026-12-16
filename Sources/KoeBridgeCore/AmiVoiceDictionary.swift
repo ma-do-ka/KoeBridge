@@ -610,7 +610,10 @@ public struct AmiVoiceDictionaryAPIClient: AmiVoiceDictionaryTransport {
         case 400, 422:
             // Do not quarantine an arbitrary word for an unrelated 400/422.
             guard let rejection = parseEntryRejection(from: data),
-                  rejection.field != .unknown, let value = rejection.value, !value.isEmpty else {
+                  rejection.field != .unknown, let value = rejection.value,
+                  !value.trimmingCharacters(
+                    in: .whitespacesAndNewlines.union(.controlCharacters)
+                  ).isEmpty else {
                 throw AmiVoiceDictionaryTransportError.invalidRequest
             }
             throw AmiVoiceDictionaryTransportError.entryValidation(rejection)

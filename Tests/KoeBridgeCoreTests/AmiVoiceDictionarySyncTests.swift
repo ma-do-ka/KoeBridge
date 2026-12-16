@@ -108,6 +108,8 @@ struct AmiVoiceDictionarySyncTests {
             (413, "{}", .limitExceeded),
             (414, "{}", .temporary(.unexpectedStatus(414))),
             (422, #"{"message":"invalid written: x"}"#, .entryValidation(.init(field: .written, value: "x"))),
+            (400, #"{"message":"invalid written:   "}"#, .invalidRequest),
+            (422, #"{"message":"invalid written: \u0007"}"#, .invalidRequest),
             (422, "{}", .invalidRequest),
             (429, "{}", .temporary(.serverStatus(429))),
             (499, "{}", .temporary(.unexpectedStatus(499))),
@@ -216,6 +218,29 @@ struct AmiVoiceDictionarySyncTests {
         #expect(status.backoffUntil == nil)
         #expect(!status.automaticSyncEnabled)
         #expect(wire.calls.map(\.method) == ["GET"])
+    }
+
+    @Test func a3cEntryValidationQuarantinesWhenConsentTurnsOffDuringPost() async throws {
+        let suite = "KoeBridge.A3c." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AmiVoiceDictionarySyncStore(defaults: defaults)
+        let wire = MockAmiVoiceDictionaryTransport()
+        let key = AmiVoiceDictionaryProfileKey(engine: .e2eJapaneseGeneral)
+        let engine = AmiVoiceDictionarySyncEngine(store: store, transport: wire, apiKeyProvider: { "fixture" })
+        let added = await engine.upsertEntry(AmiVoiceDictionaryEntry(written: "Fixture"), for: key, state: .readyToSync)
+        #expect(added)
+        await engine.setAutomaticSyncEnabled(true)
+        wire.replaceHandler = { [weak engine] _ in
+            await engine?.setAutomaticSyncEnabled(false)
+            throw AmiVoiceDictionaryTransportError.entryValidation(.init(field: .written, value: "Fixture"))
+        }
+        let outcome = await engine.syncNow(for: key)
+        let status = await engine.status(for: key)
+        #expect(outcome.kind == .disabled)
+        #expect(wire.calls.map(\.method) == ["POST"])
+        #expect(status.quarantinedCount == 1)
+        #expect(status.manualIssue != .cancelled)
     }
 
     @Test func payloadShapeFullOverwriteAndEmptyDeletePerEngineFamily() async throws {

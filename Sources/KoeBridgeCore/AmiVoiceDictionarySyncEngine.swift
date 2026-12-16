@@ -577,7 +577,6 @@ public actor AmiVoiceDictionarySyncEngine {
             fetchFailure = AmiVoiceDictionaryTransportError.classify(error)
         }
 
-        if Task.isCancelled { return hold(.cancelled, profile: profile, key: key) }
         if let fetchFailure {
             if let issue = fetchFailure.manualIssue {
                 return hold(issue, profile: profile, key: key)
@@ -877,10 +876,9 @@ public actor AmiVoiceDictionarySyncEngine {
                     timestamp: finishedAt
                 )
             } catch AmiVoiceDictionaryTransportError.entryValidation(let rejection) {
-                if Task.isCancelled || !store.automaticSyncEnabled {
-                    recordFailedSyncSnapshotIfAttempted(for: key, trigger: trigger, attemptedPairs: lastAttemptedPairs, rollbackSourceSnapshotID: rollbackSourceSnapshotID)
-                    return hold(.cancelled, profile: profile, key: key)
-                }
+                // A confirmed entry rejection is quarantined locally even if
+                // consent was turned off or the task was cancelled mid-POST;
+                // only further sends stop (below / loop-top cancellation).
                 let attributedIDs = entriesMatching(
                     rejection: rejection,
                     pairs: preparation.pairs,
@@ -914,6 +912,10 @@ public actor AmiVoiceDictionarySyncEngine {
                         return AmiVoiceDictionarySyncOutcome(kind: .storeFailure, profileKey: key, timestamp: now())
                     }
                     notifyStatus(key)
+                    guard store.automaticSyncEnabled else {
+                        recordFailedSyncSnapshotIfAttempted(for: key, trigger: trigger, attemptedPairs: lastAttemptedPairs, rollbackSourceSnapshotID: rollbackSourceSnapshotID)
+                        return AmiVoiceDictionarySyncOutcome(kind: .disabled, profileKey: key, timestamp: now())
+                    }
                     continue
                 }
                 // The attempt budget is spent with the set still failing. For an
@@ -948,7 +950,6 @@ public actor AmiVoiceDictionarySyncEngine {
                 // is NOT proof that the remote state was left unchanged.
                 let failure = AmiVoiceDictionaryTransportError.classify(error)
                 recordFailedSyncSnapshotIfAttempted(for: key, trigger: trigger, attemptedPairs: lastAttemptedPairs, rollbackSourceSnapshotID: rollbackSourceSnapshotID)
-                if Task.isCancelled { return hold(.cancelled, profile: profile, key: key) }
                 if let issue = failure.manualIssue { return hold(issue, profile: profile, key: key) }
                 var updated = profile
                 switch failure {
