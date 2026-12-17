@@ -149,7 +149,7 @@ private struct HistoryMenuButtonStyle: ButtonStyle {
             if historyMenu.isExpanded {
                 let entries = RecentHistoryMenuPolicy.entries(from: controller.history)
                 if entries.isEmpty {
-                    Text(controller.historyProblem.isEmpty ? "保存された認識履歴はありません" : "履歴を読み込めません")
+                    Text(controller.historyProblem.isEmpty ? "保存された認識履歴はありません" : "表示できる履歴はありません（履歴に問題があります）")
                         .font(.caption).foregroundStyle(.secondary).disabled(true)
                 } else {
                     ScrollView {

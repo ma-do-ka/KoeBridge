@@ -28,6 +28,7 @@ struct MeetingShelfView: View {
     var body: some View {
         let rows = MeetingShelf.matches(controller.history, query: query)
         let selected = selection.flatMap { MeetingShelf.current($0, in: controller.history) }
+        let hasMeetingRecords = controller.history.contains(where: MeetingShelf.isMeeting)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("会議の記録").font(.title2).bold()
@@ -41,7 +42,7 @@ struct MeetingShelfView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if rows.isEmpty {
-                if !controller.historyProblem.isEmpty {
+                if !controller.historyProblem.isEmpty && !hasMeetingRecords {
                     ContentUnavailableView("会議の記録を確認できません", systemImage: "exclamationmark.triangle")
                 } else {
                     let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
