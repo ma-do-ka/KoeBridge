@@ -33,7 +33,7 @@ package enum ArchiveDirectory {
             }
             var info = stat()
             guard fstat(fd, &info) == 0, info.st_uid == geteuid() else { throw POSIXError(.EACCES) }
-            if create, fchmod(fd, 0o700) != 0 { throw failure() }
+            if create { _ = fchmod(fd, 0o700) }
             return fd
         } catch {
             _ = close(fd)
