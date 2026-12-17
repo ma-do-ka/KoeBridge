@@ -18,9 +18,9 @@ struct DirectTypingPlanTests {
     }
 
     @Test func combiningGraphemesFitOrSplitOnlyAtScalarBoundaries() {
-        let fifteen = "a" + String(repeating: "\u{0301}", count: 14)
-        let sixteen = "a" + String(repeating: "\u{0301}", count: 15)
-        let seventeen = "a" + String(repeating: "\u{0301}", count: 16)
+        let fifteen = "q" + String(repeating: "\u{0301}", count: 14)
+        let sixteen = "q" + String(repeating: "\u{0301}", count: 15)
+        let seventeen = "q" + String(repeating: "\u{0301}", count: 16)
 
         #expect(fifteen.utf16.count == 15)
         #expect(sixteen.utf16.count == 16)
@@ -30,7 +30,7 @@ struct DirectTypingPlanTests {
 
         let pieces = UnicodeTypingPlan.chunks(seventeen, maximumUTF16Units: 16)
         #expect(pieces.count > 1)
-        #expect(!pieces.contains(where: \.isEmpty))
+        #expect(pieces.allSatisfy { !$0.isEmpty })
         #expect(Array(pieces.joined().utf16) == Array(UnicodeTypingPlan.safeText(seventeen).utf16))
     }
 
@@ -40,12 +40,12 @@ struct DirectTypingPlanTests {
 
         let zwjPieces = UnicodeTypingPlan.chunks(zwj, maximumUTF16Units: 3)
         #expect(zwjPieces == ["👩‍", "💻"])
-        #expect(!zwjPieces.contains(where: \.isEmpty))
+        #expect(zwjPieces.allSatisfy { !$0.isEmpty })
         #expect(Array(zwjPieces.joined().utf16) == Array(UnicodeTypingPlan.safeText(zwj).utf16))
 
         let variationPieces = UnicodeTypingPlan.chunks(variationSelector, maximumUTF16Units: 1)
         #expect(variationPieces == ["✈", "\u{FE0F}"])
-        #expect(!variationPieces.contains(where: \.isEmpty))
+        #expect(variationPieces.allSatisfy { !$0.isEmpty })
         #expect(Array(variationPieces.joined().utf16) == Array(UnicodeTypingPlan.safeText(variationSelector).utf16))
     }
 
@@ -53,7 +53,7 @@ struct DirectTypingPlanTests {
         let input = "A\n\tB\u{0001}\r\nC\u{0085}D\u{2028}E\u{2029}F\u{007F}G"
         let pieces = UnicodeTypingPlan.chunks(input, maximumUTF16Units: 3)
 
-        #expect(!pieces.contains(where: \.isEmpty))
+        #expect(pieces.allSatisfy { !$0.isEmpty })
         #expect(Array(pieces.joined().utf16) == Array(UnicodeTypingPlan.safeText(input).utf16))
         // DEL is dropped outright, unlike the whitespace controls above.
         #expect(pieces.joined() == "A B C D E FG")
