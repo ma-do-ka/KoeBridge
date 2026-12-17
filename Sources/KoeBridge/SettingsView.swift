@@ -420,7 +420,7 @@ struct SettingsView: View {
                             sidebarGroup("サポート", pages: [.about])
                             if developerToolsUnlocked {
                                 Divider().padding(.horizontal, 16)
-                                sidebarGroup("開発ツール", pages: [.bench])
+                                sidebarGroup("開発ツール", pages: [.bench, .avista])
                             }
                         } else {
                             let results = matches
@@ -562,6 +562,10 @@ struct SettingsView: View {
             )
         case .about:
             SettingsAboutPage(updater: updater, focusRequest: navigation.focusRequest, shortcutLabel: controller.shortcutChoice.label, navigate: go)
+        case .avista:
+            if developerToolsUnlocked {
+                SettingsAVistaPage(controller: controller)
+            }
         case .bench:
             SettingsBenchRecordingPage(controller: controller, coordinator: benchRecorder, focusRequest: navigation.focusRequest)
         }

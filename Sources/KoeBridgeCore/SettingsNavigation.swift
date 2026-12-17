@@ -2,7 +2,7 @@ import Foundation
 
 /// Presentation-only sections. This catalog never owns recording or permission state.
 public enum SettingsSection: String, CaseIterable, Sendable, Hashable {
-    case general, voice, gemini, amivoice, shortcuts, profiles, history, permissions, about, bench
+    case general, voice, gemini, amivoice, shortcuts, profiles, history, permissions, about, bench, avista
 
     public var title: String {
         switch self {
@@ -16,6 +16,7 @@ public enum SettingsSection: String, CaseIterable, Sendable, Hashable {
         case .profiles: return "アプリ別"
         case .about: return "KoeBridgeについて"
         case .bench: return "ベンチ録音"
+        case .avista: return "AVista βラボ"
         }
     }
 
@@ -31,6 +32,7 @@ public enum SettingsSection: String, CaseIterable, Sendable, Hashable {
         case .profiles: return "app.badge"
         case .about: return "info.circle"
         case .bench: return "record.circle"
+        case .avista: return "person.wave.2"
         }
     }
 
@@ -39,7 +41,7 @@ public enum SettingsSection: String, CaseIterable, Sendable, Hashable {
         case .general, .voice, .gemini, .amivoice, .shortcuts, .profiles: return "基本"
         case .history, .permissions: return "データと安全"
         case .about: return "サポート"
-        case .bench: return "開発ツール"
+        case .bench, .avista: return "開発ツール"
         }
     }
 }

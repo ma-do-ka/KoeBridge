@@ -1,0 +1,273 @@
+#if os(macOS)
+import AVFoundation
+import AppKit
+import SwiftUI
+import KoeBridgeCore
+
+struct AVistaCaptureEpoch {
+    private(set) var active: UUID?
+    mutating func begin() -> UUID { let id = UUID(); active = id; return id }
+    mutating func invalidate() { active = nil }
+    func allows(_ id: UUID) -> Bool { active == id }
+}
+
+struct AVistaSession {
+    enum Phase: Equatable {
+        case off, setup, connecting, ready, authorizing, preview, recording, finishing, recognizing
+        case result, stopping, failure(AVistaFault)
+        var label: String {
+            switch self {
+            case .off: return "オフ"
+            case .setup: return "未接続"
+            case .connecting: return "接続を確認中"
+            case .ready: return "接続済み・カメラ停止中"
+            case .authorizing: return "機器と許可を確認中"
+            case .preview: return "プレビュー中・録画していません"
+            case .recording: return "録画中・最長60秒"
+            case .finishing: return "収録を終了中"
+            case .recognizing: return "このMacで認識中"
+            case .result: return "認識結果・一時ファイル削除済み"
+            case .stopping: return "停止・一時ファイル削除中"
+            case let .failure(error): return error.message
+            }
+        }
+    }
+    private(set) var phase = Phase.off
+    private(set) var token = UUID()
+    mutating func enter(_ new: Phase) -> UUID {
+        token = UUID()
+        phase = new
+        return token
+    }
+    func current(_ id: UUID) -> Bool { token == id }
+    static func authorize(camera: Bool, hasInfo: Bool, granted: Bool) throws {
+        if camera && !hasInfo { throw AVistaFault.cameraKey }
+        if !granted { throw camera ? AVistaFault.deniedCamera : AVistaFault.deniedMic }
+    }
+    static func canRecord(_ phase: Phase, unlocked: Bool, busy: Bool) -> Bool {
+        phase == .preview && unlocked && !busy
+    }
+}
+
+@MainActor
+final class AVistaLab: ObservableObject {
+    @Published private(set) var state = AVistaSession()
+    @Published private(set) var executable: URL?
+    @Published private(set) var manifest: URL?
+    @Published private(set) var hello: AVistaHello?
+    @Published private(set) var didRecognize = false
+    @Published private(set) var result: AVistaResult?
+    @Published private(set) var clip: AVistaClip?
+    @Published private(set) var session: AVCaptureSession?
+    @Published var device = "auto"
+    private var child: AVistaProcess?
+    private var files: AVistaFiles?
+    private var capture: AVistaCapture?
+    private weak var lease: VoiceController?
+    static let shared = AVistaLab()
+    private var isLeaving = false
+    private var captureEpoch = AVistaCaptureEpoch()
+    private var quitReply: ((Bool) -> Void)?
+    // One settings lab may own devices/processes. Nothing registered when the lab is off.
+    private static weak var activeLab: AVistaLab?
+    static func deferApplicationTermination(_ reply: @escaping (Bool) -> Void) -> Bool {
+        guard let lab = activeLab else { return false }
+        if lab.quitReply == nil {
+            lab.isLeaving = true
+            lab.quitReply = reply
+            lab.stop()
+        }
+        return true
+    }
+    private var live: Bool { DeveloperToolsUnlockStore.isUnlocked() && !isLeaving }
+    var phase: AVistaSession.Phase { state.phase }
+    var configurable: Bool { phase == .setup && child == nil && files == nil }
+    private func set(_ phase: AVistaSession.Phase) { _ = state.enter(phase) }
+
+    func sweep() {
+        guard phase == .off else { return }
+        do { try AVistaFiles.sweep() } catch { set(.failure(.cleanup)) }
+    }
+    func enable() {
+        guard live, phase == .off else { return }
+        set(.setup)
+    }
+    func pick(binary: Bool) {
+        guard live, configurable else { return }
+        let panel = NSOpenPanel()
+        panel.title = binary ? "信頼できるローカルの実行ファイルを選択" : "モデルのmanifestを選択"
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
+        guard panel.runModal() == .OK, let url = panel.url, live, configurable else { return }
+        if binary { executable = url } else { manifest = url }
+    }
+    func connect() {
+        guard live, configurable, let executable, let manifest else { return }
+        guard Self.activeLab == nil || Self.activeLab === self else { return }
+        Self.activeLab = self
+        let token = state.enter(.connecting)
+        Task {
+            guard state.current(token) else { return }
+            guard live else { stop(.cancelled); return }
+            do {
+                let space = try AVistaFiles()
+                files = space
+                let runner = AVistaProcess(root: space.dir)
+                child = runner
+                runner.onExit = { [weak self] in self?.stop(.processDied) }
+                let h = try await runner.start(executable: executable, manifest: manifest)
+                guard state.current(token) else { return }
+                hello = h
+                device = "auto"
+                set(.ready)
+            } catch { fail(error, token: token) }
+        }
+    }
+    private func permission(_ kind: AVMediaType) async throws {
+        let camera = kind == .video
+        let key = camera ? "NSCameraUsageDescription" : "NSMicrophoneUsageDescription"
+        guard let value = Bundle.main.object(forInfoDictionaryKey: key) as? String,
+              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw camera ? AVistaFault.cameraKey : AVistaFault.deniedMic
+        }
+        let current = AVCaptureDevice.authorizationStatus(for: kind)
+        var granted = current == .authorized
+        if current == .notDetermined { granted = await AVCaptureDevice.requestAccess(for: kind) }
+        try AVistaSession.authorize(camera: camera, hasInfo: true, granted: granted)
+    }
+    func preview(_ controller: VoiceController) {
+        guard live, phase == .ready || phase == .result, let files else { return }
+        guard controller.canStartBenchRecording, !controller.benchRecordingActive else { stop(.busy); return }
+        result = nil
+        clip = nil
+        let token = state.enter(.authorizing)
+        Task {
+            guard state.current(token), live else { return }
+            do {
+                try await permission(.video)
+                guard state.current(token), live else { return }
+                let epoch = captureEpoch.begin()
+                let camera = AVistaCapture(files: files, fault: { [weak self] error in
+                    Task { @MainActor in
+                        guard let self, self.captureEpoch.allows(epoch) else { return }
+                        self.stop(error)
+                    }
+                }, autoEnd: { [weak self] in
+                    Task { @MainActor in
+                        guard let self, self.captureEpoch.allows(epoch) else { return }
+                        self.finish()
+                    }
+                })
+                capture = camera
+                try await camera.preview()
+                guard state.current(token), live else { return }
+                session = camera.session
+                set(.preview)
+            } catch { fail(error, token: token) }
+        }
+    }
+    func record(_ controller: VoiceController) {
+        guard let capture, phase == .preview else { return }
+        guard AVistaSession.canRecord(phase, unlocked: live,
+                                      busy: !controller.canStartBenchRecording || controller.benchRecordingActive)
+        else { stop(.busy); return }
+        let token = state.enter(.authorizing)
+        Task {
+            guard state.current(token), live else { return }
+            do {
+                try await permission(.audio)
+                guard state.current(token), live else { return }
+                guard controller.beginBenchRecordingSession(onInterrupt: { [weak self] in self?.stop(.cancelled) })
+                else { throw AVistaFault.busy }
+                lease = controller
+                try await capture.record()
+                guard state.current(token), live else { return }
+                set(.recording)
+            } catch { fail(error, token: token) }
+        }
+    }
+    private func releaseLease() {
+        lease?.endBenchRecordingSession()
+        lease = nil
+    }
+    func finish() {
+        guard phase == .recording, let capture, let child, let hello, let files else { return }
+        session = nil
+        let token = state.enter(.finishing)
+        Task {
+            guard state.current(token), live else { return }
+            do {
+                let info = try await capture.finish()
+                guard state.current(token), live else { return }
+                captureEpoch.invalidate()
+                self.capture = nil
+                releaseLease()
+                clip = info
+                let pending = state.enter(.recognizing)
+                do {
+                    let answer = try await child.transcribe(info, hello: hello, device: device)
+                    guard state.current(pending), live else { return }
+                    try files.clear()
+                    result = answer
+                    didRecognize = true
+                    set(.result)
+                } catch { fail(error, token: pending) }
+            } catch { fail(error, token: token) }
+        }
+    }
+    private func fail(_ error: Error, token: UUID) {
+        guard state.current(token) else { return }
+        stop(error as? AVistaFault ?? .capture)
+    }
+    func copy() {
+        guard live, phase == .result, let result, !result.text.isEmpty else { return }
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(result.text, forType: .string)
+    }
+    func leave() {
+        isLeaving = true
+        stop()
+    }
+    func appeared() {
+        isLeaving = false
+        sweep()
+    }
+    func stop(_ reason: AVistaFault? = nil) {
+        guard phase != .stopping else { return }
+        set(.stopping)
+        captureEpoch.invalidate()
+        session = nil
+        hello = nil
+        result = nil
+        didRecognize = false
+        clip = nil
+        executable = nil
+        manifest = nil
+        Task {
+            if let capture {
+                guard await capture.cancel() else { finishStop(.teardown, confirmed: false); return }
+                self.capture = nil
+            }
+            releaseLease()
+            do { try await child?.stop(); child = nil }
+            catch { finishStop(error as? AVistaFault ?? .processDied, confirmed: false); return }
+            do {
+                try files?.dispose()
+                files = nil
+                try AVistaFiles.sweep()
+            } catch { finishStop(.cleanup, confirmed: false); return }
+            finishStop(reason, confirmed: true)
+        }
+    }
+    private func finishStop(_ reason: AVistaFault?, confirmed: Bool) {
+        if confirmed, Self.activeLab === self { Self.activeLab = nil }
+        if let reason { set(.failure(reason)) } else { set(.off) }
+        let reply = quitReply
+        quitReply = nil
+        if !confirmed, reply != nil { isLeaving = false }
+        reply?(confirmed) // AppKit's normal quit waits for confirmed teardown and unlink.
+    }
+}
+#endif
