@@ -36,10 +36,19 @@ struct MeetingShelfView: View {
             }
             TextField("会議の本文を検索（複数の語句は空白で区切る）", text: $query)
                 .textFieldStyle(.roundedBorder).accessibilityLabel("会議の本文を検索")
+            if !controller.historyProblem.isEmpty {
+                Text("履歴に問題があります。閉じて履歴画面の警告を確認してください。")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if rows.isEmpty {
-                ContentUnavailableView(query.isEmpty ? "会議の記録はありません" : "一致する会議はありません",
-                                       systemImage: "text.magnifyingglass",
-                                       description: Text(query.isEmpty ? "会議モードの終了後にここに表示します。" : "検索語を減らしてください。"))
+                if !controller.historyProblem.isEmpty {
+                    ContentUnavailableView("会議の記録を確認できません", systemImage: "exclamationmark.triangle")
+                } else {
+                    let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ContentUnavailableView(searching ? "一致する会議はありません" : "会議の記録はありません",
+                                           systemImage: "text.magnifyingglass",
+                                           description: Text(searching ? "検索語を減らしてください。" : "会議モードの終了後にここに表示します。"))
+                }
             } else {
                 HStack(alignment: .top) {
                     List(selection: $selection) {
