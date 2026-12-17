@@ -113,6 +113,35 @@ struct RecentTranscriptArchiveTests {
         #expect(store.entries.first?.deliveryDetail == "反映を確認")
     }
 
+    @Test func referencedAudioIDsIncludesPersistedAndFailedWriteWorkingCopies() throws {
+        let url = temporaryArchiveURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let date = Date(timeIntervalSince1970: 1)
+        let audio = TranscriptRecord.AudioAsset(relativeFileName: "persisted.wav", pcmByteCount: 4,
+                                                recordedAt: date, expiresAt: date.addingTimeInterval(60))
+        let workingAudio = TranscriptRecord.AudioAsset(relativeFileName: "working.wav", pcmByteCount: 4,
+                                                       recordedAt: date, expiresAt: date.addingTimeInterval(60))
+        var archive = try RecentTranscriptArchive(fileURL: url)
+        var persistedOnly = TranscriptRecord(engine: "fixture", text: "persisted",
+                                             isPartial: false, delivery: .reviewRequired)
+        persistedOnly.audioAsset = audio
+        let workingOnly = TranscriptRecord(engine: "fixture", text: "working",
+                                           isPartial: false, delivery: .reviewRequired)
+        try archive.insert(persistedOnly)
+        try archive.insert(workingOnly)
+
+        var history = TranscriptHistoryStore(fileURL: url)
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+
+        history.updateAudio(persistedOnly.id, asset: nil, reason: "failed write")
+        history.updateAudio(workingOnly.id, asset: workingAudio)
+
+        #expect(history.entries.first(where: { $0.id == persistedOnly.id })?.audioAsset == nil)
+        #expect(history.entries.first(where: { $0.id == workingOnly.id })?.audioAsset == workingAudio)
+        #expect(history.referencedAudioIDs == Set([persistedOnly.id, workingOnly.id]))
+    }
+
     private func temporaryArchiveURL() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("KoeBridgeTests-\(UUID().uuidString)")
