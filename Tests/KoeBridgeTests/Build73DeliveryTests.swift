@@ -2232,6 +2232,56 @@ import KoeBridgeCore
                         "AXManualAccessibility", "AXEnhancedUserInterface"])
     }
 
+    /// A Chromium tree whose AX API is not yet enabled answers .apiDisabled
+    /// (-25211) with no value on every AX query. That is the same lazy-tree
+    /// signature: the wake sets both opt-ins once, then the retried pass
+    /// resolves normally.
+    @Test func lazyTreeSignatureWithAPIDisabledSetsWakeOptInsOnceThenResolves() async {
+        let f = Fixture()
+        f.recover()
+        var asleep = true
+        var sets: [String] = []
+        let t = rootTransport(f) { reads, _, _ in
+            let attribute = reads.attribute
+            reads.attribute = { element, name, operation, scope, timeout, trace, stage in
+                if asleep { return Read(value: nil, status: .apiDisabled) }
+                return attribute(element, name, operation, scope, timeout, trace, stage)
+            }
+            reads.setAttribute = { _, name, _ in
+                sets.append(name as String)
+                asleep = false
+                return .success
+            }
+        }
+        let report = await TextInsertion.deliver("x", to: nil, transport: t)
+        #expect(report.outcome == .inserted && f.posts == 1 && f.captures == 1)
+        #expect(sets == ["AXManualAccessibility", "AXEnhancedUserInterface"])
+    }
+
+    /// The same apiDisabled signature with no rescue: the opt-ins are set
+    /// once per resolution call and the unavailable result stays fail-closed.
+    @Test func wakeAttemptedOnAPIDisabledTreeStillUnavailableStaysBlocked() async {
+        let f = Fixture()
+        f.recover()
+        var sets: [String] = []
+        let t = rootTransport(f) { reads, _, _ in
+            let attribute = reads.attribute
+            reads.attribute = { element, name, operation, scope, timeout, trace, stage in
+                if operation == .focusedElement || operation == .focusedWindow {
+                    return Read(value: nil, status: .apiDisabled)
+                }
+                return attribute(element, name, operation, scope, timeout, trace, stage)
+            }
+            reads.setAttribute = { _, name, _ in sets.append(name as String); return .success }
+        }
+        let report = await TextInsertion.deliver("x", to: nil, transport: t)
+        #expect(report.outcome == .focusChanged && report.reason == "focused_element_unavailable_on_recheck")
+        #expect(f.posts == 0 && f.slots == [0.025])
+        // Preflight recheck resolves again from scratch: one wake attempt each.
+        #expect(sets == ["AXManualAccessibility", "AXEnhancedUserInterface",
+                        "AXManualAccessibility", "AXEnhancedUserInterface"])
+    }
+
     /// A timeout or hard error on a focused-element read is not the lazy-tree
     /// signature; the wake opt-ins must never be written.
     @Test func nonLazyFocusedFailuresNeverTriggerWake() async {
