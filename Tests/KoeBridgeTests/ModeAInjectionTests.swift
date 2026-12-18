@@ -623,5 +623,160 @@ private func syntheticPCM(_ n: Int) -> Data {
             take.releaseResources()
         }
     }
+
+    // Characterization of V2.1 boundaries. No device, external service, real
+    // transcript, persistent store or live clipboard. No value-bearing failures.
+    @Test func admissionOriginIsNotAlwaysCaptureOrigin() throws {
+        var proof = SpeechVerification()
+        proof.started()
+        let pcm = syntheticPCM(96_000)
+        var gate = SpeechAdmissionBuffer()
+        try verifyMA(gate.append(pcm, proof: proof) == nil)
+        proof.observe(confidence: 0.9, start: 2, duration: 0.5)
+        proof.complete()
+        let tail = gate.finish(proof: proof, isDigitalSilence: false)
+        try verifyMA(tail == pcm.subdata(in: 32_000..<96_000))
+        try verifyMA(gate.openGeometry?.releasedFrom == 1 && !gate.overflowed)
+        try verifyMA(gate.finish(proof: proof, isDigitalSilence: false) == nil)
+        var failed = SpeechVerification()
+        failed.started()
+        failed.timeOut()
+        for silent in [true, false] {
+            var pending = SpeechAdmissionBuffer()
+            let input = silent ? Data(count: 3_200) : syntheticPCM(3_200)
+            try verifyMA(pending.append(input, proof: failed) == nil)
+            let final = pending.finish(proof: failed, isDigitalSilence: silent)
+            if silent { try verifyMA(final == nil) }
+            else { try verifyMA(final == input && !pending.opened) }
+        }
+    }
+
+    @Test func outOfOrderTimestampIsNotTheInterruptionCounter() throws {
+        let gate = MicrophoneStartupGate()
+        gate.observeConvertedBuffer(frames: 320, at: 0)
+        gate.observeConvertedBuffer(frames: 320, at: 0.2)
+        try verifyMA(gate.commit(at: 0.2, deadline: 1, engineRunning: true))
+        guard let token = gate.captureTokenForTap(tapGeneration: 1) else { throw MAStop(line: #line) }
+        let epoch = token.stabilityEpoch
+        try verifyMA(gate.observeConvertedBuffer(frames: 320, at: 0.4, epoch: epoch) == .committed)
+        // Deliberately reverse the two callback timestamps, not a claim about the OS.
+        try verifyMA(gate.observeConvertedBuffer(frames: 320, at: 0.3, epoch: epoch) == .dropped)
+        try verifyMA(!gate.recordingWasInterrupted)
+        try verifyMA(gate.invalidate(.buffersInterrupted))
+        try verifyMA(gate.recordingWasInterrupted)
+    }
+
+    @Test func replayLimitBindsToAdmittedPCMNotCaptureGeometry() async throws {
+        try verifyMA(!DiagnosticLog.isEnabled)
+        for cloud in [MACloud.gemini, .amiVoice] {
+            for route in [MARoute.replayAfterSend, .replayAfterFinish] {
+                for delta in [-2, 0, 2] {
+                    let take = makeTake(cloud)
+                    defer { take.finished = true; take.releaseResources() }
+                    let limit = DictationTake.maximumRescueBytes
+                    let captured = syntheticPCM(limit + 32_000 + delta)
+                    var speech = SpeechVerification()
+                    speech.started()
+                    speech.observe(confidence: 0.9, start: 2, duration: 0.5)
+                    var gate = SpeechAdmissionBuffer()
+                    guard let admitted = gate.append(captured, proof: speech) else {
+                        throw MAStop(line: #line)
+                    }
+                    try verifyMA(admitted.count == limit + delta)
+                    let (stream, output) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(480))
+                    for start in stride(from: 0, to: admitted.count, by: 64_000) {
+                        output.yield(admitted.subdata(in: start..<min(start + 64_000, admitted.count)))
+                    }
+                    take.stoppingAt = Date()
+                    take.captureDrainedCleanly = true
+                    output.finish()
+                    var sends = 0, endings = 0, attempts = 0, over = false
+                    let expected = symbol(0x25B3)
+                    do {
+                        let value = try await take.transcribeLive(stream, cloudEngine: cloud.mode,
+                            send: { _ in
+                                sends += 1
+                                if route == .replayAfterSend && sends == 2 {
+                                    throw VoiceController.AppError.connectionLost
+                                }
+                            }, finish: {
+                                endings += 1
+                                throw VoiceController.AppError.connectionLost
+                            }, rescue: {
+                                attempts += 1
+                                try verifyMA(take.audioBackup == admitted)
+                                return expected
+                            })
+                        try verifyMA(value == expected && take.successfulEngine == .local)
+                    } catch VoiceController.AppError.localRecoveryTooLong {
+                        over = true
+                    }
+                    try verifyMA(over == (delta > 0))
+                    try verifyMA(attempts == (over ? 0 : 1))
+                    try verifyMA(endings == (route == .replayAfterSend ? 0 : 1))
+                    try verifyMA(take.audioBackup == admitted)
+                }
+            }
+        }
+    }
+
+    @Test func analyzerSegmentAssumptionVersusLegacyReplacement() throws {
+        let first = symbol(0x25A0), second = symbol(0x25B2)
+        var legacy = LocalRecognitionState()
+        try verifyMA(legacy.beginAuthorization() && legacy.beginRecognition())
+        try verifyMA(legacy.receive(first, isFinal: false))
+        try verifyMA(legacy.endAudio() && legacy.receive(first + second, isFinal: true))
+        try verifyMA(legacy.transcript == first + second)
+        for cumulative in [false, true] {
+            var analyzer = LocalRecognitionState()
+            try verifyMA(analyzer.beginAuthorization() && analyzer.beginRecognition())
+            try verifyMA(analyzer.receiveSegment(first, finalized: true))
+            try verifyMA(analyzer.endAudio())
+            try verifyMA(analyzer.receiveSegment(cumulative ? first + second : second, finalized: true))
+            try verifyMA(!analyzer.analyzerFinished(.resultsEnded))
+            try verifyMA(analyzer.analyzerFinished(.finalizeSucceeded))
+            try verifyMA(analyzer.transcript == (cumulative ? first + first + second : first + second))
+        }
+    }
+
+    @Test func priorPrefixVersusLocalSealAndEqualSizeSubstitution() async throws {
+        let left = symbol(0x25A0), right = symbol(0x25B2), period = symbol(0x3002)
+        for conflict in [false, true] {
+            let stream = TakeStreamingContext(postProcessEligible: true) { original in
+                let chosen = PostProcessingPolicy.adoption(original: original, processed: right + period)
+                return (chosen.text, chosen.rejection == nil)
+            }
+            defer { stream.cancel() }
+            let incoming = left + period
+            let local = conflict ? symbol(0x25CE) + period : incoming
+            stream.ingest(finalizedPrefix: incoming)
+            var fallback: String?
+            let sealed = await stream.seal(finalText: local) { fallback = $0 }
+            try verifyMA(sealed.rawText == local && sealed.degraded == conflict)
+            if conflict {
+                try verifyMA(sealed.processedText == local && fallback == nil)
+            } else {
+                try verifyMA(sealed.processedText == right + period && fallback == local)
+            }
+        }
+    }
+
+    @Test func snippetCascadeCanChangeUnchangedRawWithoutLiveClipboard() throws {
+        let a = symbol(0x25A0), b = symbol(0x25B2), c = symbol(0x25CE)
+        let eligible = PostProcessingPolicy.shouldApply(mode: .tidy, enabled: true, style: .verbatim,
+            isTransform: false, skipped: false, noInput: false)
+        let swap = PostProcessingPolicy.adoption(original: a, processed: b)
+        try verifyMA(eligible && swap.rejection == nil && swap.text == b)
+        let chain = [SnippetRule(trigger: a, template: b),
+                     SnippetRule(trigger: b, template: "{{CLIPBOARD}}")]
+        var reads = 0
+        let expanded = SnippetExpander.expansion(a + a, rules: chain, date: Date(timeIntervalSince1970: 0)) {
+            reads += 1
+            return c
+        }
+        try verifyMA(!expanded.budgetExhausted && reads == 1 && expanded.text == c + c)
+        let formatted = c + symbol(10) + a
+        try verifyMA(UnicodeTypingPlan.safeText(formatted) == c + symbol(32) + a)
+    }
 }
 #endif
