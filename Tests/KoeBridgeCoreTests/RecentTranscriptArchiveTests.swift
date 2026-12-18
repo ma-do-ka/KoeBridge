@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Testing
 @testable import KoeBridgeCore
 
@@ -81,6 +86,23 @@ struct RecentTranscriptArchiveTests {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
     }
+
+    #if os(macOS)
+    @Test func folderChmodFailureStillReturnsUsableDescriptor() throws {
+        let directory = temporaryArchiveURL().deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let immutable = chflags(directory.path, UInt32(UF_IMMUTABLE)) == 0
+        defer { _ = chflags(directory.path, 0) }
+        try #require(immutable)
+        let descriptor = try ArchiveDirectory.descriptor(directory, create: true)
+        defer { _ = close(descriptor) }
+        var info = stat()
+        #expect(fstat(descriptor, &info) == 0)
+        #expect(info.st_mode & S_IFMT == S_IFDIR)
+        #expect(info.st_uid == geteuid())
+    }
+    #endif
 
     @Test func outOfOrderRecognitionStillShowsNewestRecordingFirst() throws {
         let url = temporaryArchiveURL()
