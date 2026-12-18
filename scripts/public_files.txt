@@ -441,12 +441,14 @@ scripts/public_files.txt
 scripts/publish_to_github.sh
 scripts/qa_a1_offline.py
 scripts/qa_a2_offline.py
+scripts/qa_avista_offline.py
 scripts/qa_b7_offline.py
 scripts/qa_b8_offline.py
 scripts/select_signing_identity.sh
 scripts/test_bench_generate_tts.py
 scripts/test_estimate_usage_cost.py
 scripts/test_package_development_build.py
+scripts/test_qa_avista_offline.py
 scripts/test_source_update_command.py
 scripts/test_validate_update_feed.py
 scripts/update_from_release.sh
