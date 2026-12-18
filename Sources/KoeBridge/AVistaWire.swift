@@ -22,7 +22,7 @@ enum AVistaSpec {
 }
 
 enum AVistaFault: Error, Equatable {
-    case deniedCamera, deniedMic, cameraKey, noCamera, noMic, busy, detached, disk, cleanup
+    case deniedCamera, deniedMic, cameraKey, noCamera, noMic, busy, detached, disk, cleanup, measurement
     case badFile, processDied, malformed, oversized, timeout, cancelled, capture, sync, cadence, teardown
     case remote(String)
     var message: String {
@@ -35,6 +35,7 @@ enum AVistaFault: Error, Equatable {
         case .busy: return "録音や更新が終わってから再試行してください。"
         case .detached: return "機器が切断されたか、収録が中断しました。再接続してください。"
         case .disk: return "空き容量や一時領域の書き込み権限を確認してください。"
+        case .measurement: return "測定データの書き出しを確認できません。空き容量や測定フォルダの権限を確認してください。"
         case .cleanup: return "一時ファイルの削除を確認できません。再試行まで停止します。"
         case .badFile: return "実行ファイル・設定ファイル・入力形式を確認してください。"
         case .processDied: return "認識プロセスが停止しました。選択した実行ファイルを確認してください。"

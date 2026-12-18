@@ -60,6 +60,7 @@ final class AVistaLab: ObservableObject {
     @Published private(set) var clip: AVistaClip?
     @Published private(set) var session: AVCaptureSession?
     @Published var device = "auto"
+    @Published var measurementMode = false
     private var child: AVistaProcess?
     private var files: AVistaFiles?
     private var capture: AVistaCapture?
@@ -207,6 +208,12 @@ final class AVistaLab: ObservableObject {
                 let pending = state.enter(.recognizing)
                 do {
                     let answer = try await child.transcribe(info, hello: hello, device: device)
+                    if measurementMode {
+                        try AVistaMeasurement.export(audio: files.audio,
+                                                      metadata: .make(takeID: UUID(), clip: info, result: answer,
+                                                                      exportedAt: ISO8601DateFormatter().string(from: Date())),
+                                                      folder: try AVistaMeasurement.folder())
+                    }
                     guard state.current(pending), live else { return }
                     try files.clear()
                     result = answer

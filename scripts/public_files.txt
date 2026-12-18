@@ -27,6 +27,7 @@ SECURITY.md
 Sources/KoeBridge/AVistaCapture.swift
 Sources/KoeBridge/AVistaFiles.swift
 Sources/KoeBridge/AVistaLab.swift
+Sources/KoeBridge/AVistaMeasurement.swift
 Sources/KoeBridge/AVistaProcess.swift
 Sources/KoeBridge/AVistaWire.swift
 Sources/KoeBridge/BenchRecordingCoordinator.swift
