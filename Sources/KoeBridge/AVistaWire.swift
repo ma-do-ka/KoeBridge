@@ -63,8 +63,16 @@ struct AVistaCadence {
         guard timestamps.count >= 2, let first = timestamps.first, let last = timestamps.last else {
             throw AVistaFault.cadence
         }
+        let intervals = zip(timestamps, timestamps.dropFirst()).map { $1 - $0 }.sorted()
+        let middle = intervals.count / 2
+        let median = intervals.count.isMultiple(of: 2) ?
+            (intervals[middle - 1] + intervals[middle]) / 2 : intervals[middle]
         let rate = Double(timestamps.count - 1) / (last - first)
         guard rate.isFinite && (1...60).contains(rate),
+              median.isFinite, median > 0,
+              intervals.allSatisfy({
+                  $0 >= median / 2 - 1e-9 && $0 <= median * 1.5 + 1e-9
+              }),
               timestamps.enumerated().allSatisfy({ i, t in
                   abs((t - first) - Double(i) / rate) <= 0.012 + 1e-9
               }) else { throw AVistaFault.cadence }

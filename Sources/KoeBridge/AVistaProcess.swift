@@ -38,7 +38,14 @@ final class AVistaProcess {
                 self.onExit?()
             }
         }
-        do { try task.run(); launched = true } catch { throw AVistaFault.processDied }
+        do {
+            try task.run()
+            launched = true
+            try AVistaFiles.recordPID(task.processIdentifier, in: root)
+        } catch {
+            forceStop()
+            throw error as? AVistaFault ?? .processDied
+        }
         let id = UUID()
         let data = try await exchange(AVistaWire.request("hello", id: id, dir: root), ms: AVistaSpec.helloMS)
         return try AVistaWire.requireLive(AVistaWire.hello(data, id: id), alive: task.isRunning)

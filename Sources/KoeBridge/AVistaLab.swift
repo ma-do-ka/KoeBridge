@@ -261,9 +261,22 @@ final class AVistaLab: ObservableObject {
             finishStop(reason, confirmed: true)
         }
     }
+    static func unconfirmedStopAlert(_ fault: AVistaFault) -> (title: String, message: String) {
+        ("停止を確認できません",
+         "\(fault.message)\nAVistaラボページで「停止状態に戻す」を選んで再試行してください。")
+    }
+    private func presentUnconfirmedStopAlert(_ fault: AVistaFault) {
+        let text = Self.unconfirmedStopAlert(fault)
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = text.title
+        alert.informativeText = text.message
+        alert.runModal()
+    }
     private func finishStop(_ reason: AVistaFault?, confirmed: Bool) {
         if confirmed, Self.activeLab === self { Self.activeLab = nil }
         if let reason { set(.failure(reason)) } else { set(.off) }
+        if !confirmed, let reason, reason == .cleanup || reason == .teardown { presentUnconfirmedStopAlert(reason) }
         let reply = quitReply
         quitReply = nil
         if !confirmed, reply != nil { isLeaving = false }

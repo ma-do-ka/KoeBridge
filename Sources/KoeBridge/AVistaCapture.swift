@@ -135,14 +135,19 @@ final class AVistaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         video.setSampleBufferDelegate(nil, queue: nil)
         audio.setSampleBufferDelegate(nil, queue: nil)
     }
+    static func validateFrameTimestamp(presentation: Double, host: Double) throws {
+        guard presentation.isFinite, host.isFinite else { throw AVistaFault.cadence }
+    }
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         guard recording else { return }
         do {
             guard let sourceClock = session.synchronizationClock else { throw AVistaFault.sync }
             let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            guard pts.seconds.isFinite else { throw AVistaFault.cadence }
             let host = sourceClock.convertTime(pts, to: CMClockGetHostTimeClock()).seconds
-            guard host.isFinite, start.isFinite else { throw AVistaFault.sync }
+            try Self.validateFrameTimestamp(presentation: pts.seconds, host: host)
+            guard start.isFinite else { throw AVistaFault.sync }
             if host < start { return } // pre-roll
             if host - start >= Double(AVistaSpec.maxMS) / 1000 { limitReached(); return }
             if output === video { try appendVideo(sampleBuffer, pts: pts, host: host) }

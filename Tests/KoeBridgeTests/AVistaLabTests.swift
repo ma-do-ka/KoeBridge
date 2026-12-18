@@ -54,11 +54,24 @@ struct AVistaLabTests {
         for t in [0, 0.040, 0.09201, 0.120, 0.160] { try timing.append(t) }
         #expect(throws: AVistaFault.cadence) { _ = try timing.checkedFrameRate() }
     }
+    @Test func sixtyFPSMiddleDropRejected() throws {
+        var timing = AVistaCadence()
+        for i in 0...60 where i != 30 { try timing.append(Double(i) / 60) }
+        #expect(throws: AVistaFault.cadence) { _ = try timing.checkedFrameRate() }
+    }
     @Test func nonFiniteAndDuplicateSamplesRejected() throws {
         var timing = AVistaCadence()
         try timing.append(0.040)
         #expect(throws: AVistaFault.cadence) { try timing.append(.nan) }
         #expect(throws: AVistaFault.cadence) { try timing.append(0.040) }
+    }
+    @Test func nonFiniteCaptureTimestampIsCadence() {
+        #expect(throws: AVistaFault.cadence) {
+            try AVistaCapture.validateFrameTimestamp(presentation: .nan, host: 1)
+        }
+        #expect(throws: AVistaFault.cadence) {
+            try AVistaCapture.validateFrameTimestamp(presentation: 1, host: .infinity)
+        }
     }
     @Test func lateFirstCaptureCannotAffectSecond() {
         var epoch = AVistaCaptureEpoch()
@@ -332,6 +345,36 @@ struct AVistaLabTests {
             try current.dispose()
         }
     }
+    @Test func livePIDDirectorySurvivesSweep() throws {
+        try isolated { root in
+            let dir = root.appendingPathComponent(AVistaFiles.prefix + UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            try AVistaFiles.recordPID(123, in: dir)
+            try AVistaFiles.sweep(in: root, liveness: { _ in true })
+            #expect(FileManager.default.fileExists(atPath: dir.path))
+        }
+    }
+    @Test func deadPIDDirectoryIsSwept() throws {
+        try isolated { root in
+            let dir = root.appendingPathComponent(AVistaFiles.prefix + UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            try AVistaFiles.recordPID(123, in: dir)
+            try AVistaFiles.sweep(in: root, liveness: { _ in false })
+            #expect(!FileManager.default.fileExists(atPath: dir.path))
+        }
+    }
+    @Test func malformedPIDRecordIsNotErased() throws {
+        try isolated { root in
+            let dir = root.appendingPathComponent(AVistaFiles.prefix + UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            try Data("bad\n".utf8).write(to: dir.appendingPathComponent(AVistaFiles.pidName))
+            try AVistaFiles.sweep(in: root, liveness: { _ in false })
+            #expect(FileManager.default.fileExists(atPath: dir.path))
+        }
+    }
     @Test func unknownFileIsNeverRemoved() throws {
         try isolated { root in
             let f = try AVistaFiles(base: root)
@@ -350,6 +393,11 @@ struct AVistaLabTests {
             #expect(throws: AVistaFault.cleanup) { try f.dispose() }
             #expect(FileManager.default.fileExists(atPath: target.path))
         }
+    }
+    @MainActor @Test func unconfirmedStopAlertNamesFaultAndRetryLocation() {
+        let alert = AVistaLab.unconfirmedStopAlert(.cleanup)
+        #expect(alert.message.contains(AVistaFault.cleanup.message))
+        #expect(alert.message.contains("AVistaラボページ"))
     }
 }
 #endif

@@ -5,6 +5,7 @@ import Darwin
 /// One directory per sidecar. Hold an exclusive fd so a new window cannot reap a live take.
 final class AVistaFiles {
     static let prefix = "dev.koebridge.avista-"
+    static let pidName = "sidecar.pid"
     let dir: URL
     var audio: URL { dir.appendingPathComponent("audio.wav") }
     var video: URL { dir.appendingPathComponent(AVistaSpec.videoName) }
@@ -18,7 +19,39 @@ final class AVistaFiles {
     private static func lock(_ dir: URL) -> Int32 {
         open(dir.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_EXLOCK)
     }
-    static func sweep(in base: URL = FileManager.default.temporaryDirectory) throws {
+    private static func pidRecord(in root: URL) -> String? {
+        let file = root.appendingPathComponent(pidName)
+        var st = stat()
+        guard lstat(file.path, &st) == 0 else { return errno == ENOENT ? nil : "" }
+        guard owned(file, directory: false), let data = try? Data(contentsOf: file),
+              data.count <= 32, let record = String(data: data, encoding: .utf8) else { return "" }
+        return record
+    }
+    static func mayErase(pidRecord: String?, liveness: (pid_t) -> Bool?) -> Bool {
+        guard let pidRecord else { return true }
+        guard pidRecord.last == "\n", !pidRecord.dropLast().isEmpty,
+              pidRecord.dropLast().allSatisfy(\.isNumber),
+              let pid = pid_t(pidRecord.dropLast()), pid > 0 else { return false }
+        return liveness(pid) == false
+    }
+    static func recordPID(_ pid: pid_t, in root: URL) throws {
+        guard pid > 0 else { throw AVistaFault.cleanup }
+        let file = root.appendingPathComponent(pidName)
+        let fd = open(file.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw AVistaFault.cleanup }
+        defer { close(fd) }
+        let data = Data("\(pid)\n".utf8)
+        let count = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        guard count == data.count else {
+            _ = unlink(file.path)
+            throw AVistaFault.cleanup
+        }
+    }
+    static func sweep(in base: URL = FileManager.default.temporaryDirectory,
+                      liveness: @escaping (pid_t) -> Bool? = { pid in
+                          if kill(pid, 0) == 0 { return true }
+                          return errno == ESRCH ? false : nil
+                      }) throws {
         let parent = base.resolvingSymlinksInPath()
         do {
             let all = try FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
@@ -31,6 +64,7 @@ final class AVistaFiles {
                     throw AVistaFault.cleanup
                 }
                 defer { close(fd) }
+                guard mayErase(pidRecord: pidRecord(in: url), liveness: liveness) else { continue }
                 try eraseMedia(in: url)
                 guard rmdir(url.path) == 0 else { throw AVistaFault.cleanup }
             }
@@ -52,7 +86,7 @@ final class AVistaFiles {
     private static func eraseMedia(in root: URL) throws {
         guard owned(root, directory: true) else { throw AVistaFault.cleanup }
         var failed = false
-        for leaf in [AVistaSpec.videoName, "video.mov", "audio.wav"] {
+        for leaf in [AVistaSpec.videoName, "video.mov", "audio.wav", pidName] {
             let file = root.appendingPathComponent(leaf)
             var st = stat()
             if lstat(file.path, &st) != 0 {
