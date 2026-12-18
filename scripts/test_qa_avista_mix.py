@@ -109,6 +109,29 @@ class QaAVistaMixTest(unittest.TestCase):
             self.assertLessEqual(qa_avista_mix.peak_abs(snr0), 32767)
             self.assertLessEqual(qa_avista_mix.peak_abs(snr5), 32767)
 
+    def test_low_amplitude_interference_survives_attenuation(self):
+        # Regression: clean 30000 with interference 1 must not be rounded
+        # away when the clipping headroom attenuates both components.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            takes = root / "takes"
+            interference = root / "interference"
+            out = root / "out"
+            takes.mkdir()
+            interference.mkdir()
+            qa_avista_mix.write_wav(takes / "take-1.wav", [30000] * 1600)
+            qa_avista_mix.write_wav(interference / "other.wav", [1] * 1600)
+            code = qa_avista_mix.main(
+                ["--takes", str(takes), "--interference", str(interference),
+                 "--out", str(out)]
+            )
+            self.assertEqual(code, 0)
+            clean = qa_avista_mix.read_wav(out / "take-1-clean.wav")
+            snr5 = qa_avista_mix.read_wav(out / "take-1-snr-5.wav")
+            self.assertAlmostEqual(
+                qa_avista_mix.measured_snr(clean, snr5), -5.0, delta=0.5
+            )
+
     def test_rejects_invalid_sample_rate(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

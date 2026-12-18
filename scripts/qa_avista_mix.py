@@ -64,26 +64,6 @@ def tile_to_length(samples, length):
     return (samples * repeats)[:length]
 
 
-def attenuate(samples, attenuation):
-    if not 0.0 < attenuation <= 1.0:
-        raise ValueError("invalid_input")
-    result = []
-    for sample in samples:
-        value = int(round(sample * attenuation))
-        if value < -32768 or value > 32767:
-            raise ValueError("invalid_input")
-        result.append(value)
-    return result
-
-
-class ClippingError(ValueError):
-    """The unquantized mixture exceeds int16 range; carries its float peak."""
-
-    def __init__(self, peak):
-        super().__init__("clipping")
-        self.peak = peak
-
-
 def mix(clean, interference, target):
     """Quantize a target-SNR mixture and re-measure residual noise energy."""
     if (
@@ -105,9 +85,8 @@ def mix(clean, interference, target):
         clean_sample + gain * interference_sample
         for clean_sample, interference_sample in zip(clean, interference)
     ]
-    float_peak = max(abs(value) for value in raw)
-    if float_peak > 32767:
-        raise ClippingError(float_peak)
+    if max(abs(value) for value in raw) > 32767:
+        raise ValueError("invalid_input")
     mixed = [int(round(value)) for value in raw]
 
     residual_energy = energy(
@@ -135,28 +114,50 @@ def measured_snr(clean, mixed):
 
 
 def build_conditions(clean, interference):
+    """Build the conditions in the float domain end to end.
+
+    The interference gain comes from the original energies; a common
+    attenuation (only when the mixture would clip) is applied in float to
+    both components, and quantization happens exactly once at the end, so a
+    low-amplitude interference is never rounded away before mixing. The
+    measured SNR is taken against the quantized clean that is written out.
+    """
     if len(clean) != len(interference) or not clean:
         raise ValueError("invalid_input")
 
+    clean_energy = energy(clean)
+    interference_energy = energy(interference)
+    if clean_energy <= 0 or interference_energy <= 0:
+        raise ValueError("invalid_input")
+
+    gains = {
+        target: math.sqrt(clean_energy / interference_energy * 10 ** (-target / 10.0))
+        for target in (0, -5)
+    }
     attenuation = 1.0
     for _ in range(32):
-        attenuated_clean = attenuate(clean, attenuation)
-        attenuated_interference = attenuate(interference, attenuation)
-        conditions = {}
-        try:
-            for name, target in (("snr0", 0), ("snr-5", -5)):
-                mixed, measured_db = mix(
-                    attenuated_clean,
-                    attenuated_interference,
-                    target,
-                )
-                conditions[name] = (mixed, measured_db)
-        except ClippingError as error:
-            attenuation *= 32766.0 / error.peak
+        raw_clean = [sample * attenuation for sample in clean]
+        raw_mixes = {
+            target: [
+                clean_sample * attenuation + gains[target] * interference_sample * attenuation
+                for clean_sample, interference_sample in zip(clean, interference)
+            ]
+            for target in (0, -5)
+        }
+        float_peak = max(
+            abs(value) for raw in raw_mixes.values() for value in raw
+        )
+        if float_peak > 32767:
+            attenuation *= 32766.0 / float_peak
             if attenuation <= 0.0:
                 break
             continue
-        return attenuated_clean, conditions, attenuation
+        clean_q = [int(round(value)) for value in raw_clean]
+        conditions = {}
+        for name, target in (("snr0", 0), ("snr-5", -5)):
+            mixed_q = [int(round(value)) for value in raw_mixes[target]]
+            conditions[name] = (mixed_q, measured_snr(clean_q, mixed_q))
+        return clean_q, conditions, attenuation
 
     raise ValueError("invalid_input")
 
