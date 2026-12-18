@@ -57,14 +57,17 @@ enum AVistaMeasurement {
         else { throw AVistaFault.measurement }
     }
 
-    /// The shared KoeBridge support folder may already exist with looser modes
-    /// (other stores create it); only ownership is required there. The strict
-    /// 0o700 rule applies to the measurement folder itself.
+    /// The shared KoeBridge support folder may already exist with a looser mode
+    /// (other stores create it at 0o755), so ownership is the requirement there;
+    /// a parent writable by group or others is still rejected because its
+    /// entries could be replaced. The strict 0o700 rule applies to the
+    /// measurement folder itself.
     private static func ensureParent(_ path: URL) throws {
         if mkdir(path.path, 0o700) != 0 && errno != EEXIST { throw AVistaFault.measurement }
         var s = stat()
         guard lstat(path.path, &s) == 0, s.st_uid == geteuid(),
-              (s.st_mode & S_IFMT) == S_IFDIR else { throw AVistaFault.measurement }
+              (s.st_mode & S_IFMT) == S_IFDIR,
+              (s.st_mode & 0o022) == 0 else { throw AVistaFault.measurement }
     }
 
     static func folder() throws -> URL {
