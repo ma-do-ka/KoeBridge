@@ -184,10 +184,10 @@ import KoeBridgeCore
             return .found(candidate, system: scope == .system)
         }
         // The Chromium lazy-tree signature: every focused-element read in the
-        // pass returned nothing with .noValue / .attributeUnsupported. A value,
+        // pass returned nothing with .noValue / .attributeUnsupported / .apiDisabled. A value,
         // timeout, or hard error on any of them disqualifies the wake retry.
         func lazilyFailed(_ read: AttributeRead) -> Bool {
-            read.value == nil && (read.status == .noValue || read.status == .attributeUnsupported)
+            read.value == nil && (read.status == .noValue || read.status == .attributeUnsupported || read.status == .apiDisabled)
         }
         func focusPass() -> (resolution: FocusResolution, lazyTree: Bool) {
             var lazyTree = true
@@ -202,7 +202,7 @@ import KoeBridgeCore
             }
             // In Chromium/Electron apps, querying kAXFocusedWindowAttribute awakens
             // lazy renderer accessibility trees when kAXFocusedUIElementAttribute
-            // initially returns .noValue / .attributeUnsupported on the application and system roots.
+            // initially returns .noValue / .attributeUnsupported / .apiDisabled on the application and system roots.
             guard lazyTree else { return (.unavailable, false) }
             let windowRead = reads.attribute(app, kAXFocusedWindowAttribute as CFString, .focusedWindow, .application, timeout, diagnostics, stage)
             guard windowRead.status == .success, let windowCandidate = windowRead.value,
