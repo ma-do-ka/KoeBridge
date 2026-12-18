@@ -276,11 +276,11 @@ final class AVistaLab: ObservableObject {
     private func finishStop(_ reason: AVistaFault?, confirmed: Bool) {
         if confirmed, Self.activeLab === self { Self.activeLab = nil }
         if let reason { set(.failure(reason)) } else { set(.off) }
-        if !confirmed, let reason, reason == .cleanup || reason == .teardown { presentUnconfirmedStopAlert(reason) }
         let reply = quitReply
         quitReply = nil
         if !confirmed, reply != nil { isLeaving = false }
         reply?(confirmed) // AppKit's normal quit waits for confirmed teardown and unlink.
+        if !confirmed, let reason, reason == .cleanup || reason == .teardown { presentUnconfirmedStopAlert(reason) }
     }
 }
 #endif
