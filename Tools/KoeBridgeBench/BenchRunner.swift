@@ -12,6 +12,9 @@ final class BenchRunner {
     }
 
     func run() async throws -> Int32 {
+        if options.avistaClipsDir != nil {
+            return try await runAVistaAppleCounts()
+        }
         let manifest = try CorpusManifest.load(from: options.manifestPath)
         var audioStates: [String: AudioLoadState] = [:]
         for clip in manifest.clips {
@@ -22,6 +25,109 @@ final class BenchRunner {
             return try await runLive(manifest: manifest, audioStates: audioStates, vocabulary: vocabulary)
         }
         return runDry(manifest: manifest, audioStates: audioStates)
+    }
+
+    private struct AVistaAppleCount: Encodable {
+        let take: Int
+        let condition: String
+        let n_ref: Int
+        let apple: Int?
+
+        private enum CodingKeys: String, CodingKey {
+            case take, condition, n_ref, apple
+        }
+
+        // The downstream reducer requires the "apple" key on every row;
+        // synthesized encoding would omit it when nil instead of writing null.
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(take, forKey: .take)
+            try container.encode(condition, forKey: .condition)
+            try container.encode(n_ref, forKey: .n_ref)
+            if let apple {
+                try container.encode(apple, forKey: .apple)
+            } else {
+                try container.encodeNil(forKey: .apple)
+            }
+        }
+    }
+
+    private func runAVistaAppleCounts() async throws -> Int32 {
+        guard let clipsDir = options.avistaClipsDir,
+              let referencesPath = options.avistaReferencesPath else {
+            throw BenchFailure.usage("--clips と --references は両方指定してください")
+        }
+
+        let references: [String: String]
+        do {
+            let data = try Data(contentsOf: URL(fileURLWithPath: referencesPath))
+            references = try JSONDecoder().decode([String: String].self, from: data)
+        } catch {
+            throw BenchFailure.usage("--references を読み込めません")
+        }
+
+        let conditions = [
+            ("clean", "clean"),
+            ("snr0", "snr0"),
+            ("snr-5", "snr-5")
+        ]
+        var rows: [AVistaAppleCount] = []
+        var ok = 0
+        var missing = 0
+
+        for take in 1...20 {
+            let reference = references[String(take)]
+            let referenceLength = reference.map {
+                BenchmarkCER.scoreNorm(ref: $0, hyp: "").referenceLength
+            } ?? 0
+
+            for (suffix, condition) in conditions {
+                var apple: Int?
+                if let reference {
+                    let path = URL(fileURLWithPath: clipsDir)
+                        .appendingPathComponent("take-\(take)-\(suffix).wav")
+                    do {
+                        let wav = try Data(contentsOf: path)
+                        let pcm = try PCM16WAV.extractPCM(wav)
+                        let outcome = await runApple(
+                            pcm: pcm,
+                            audioSeconds: Double(pcm.count) / 32_000.0
+                        )
+                        if outcome.status == "success", let rawText = outcome.rawText {
+                            apple = BenchmarkCER.scoreNorm(ref: reference, hyp: rawText).edits
+                        }
+                    } catch {
+                        apple = nil
+                    }
+                }
+
+                if apple == nil {
+                    missing += 1
+                } else {
+                    ok += 1
+                }
+                rows.append(AVistaAppleCount(
+                    take: take,
+                    condition: condition,
+                    n_ref: referenceLength,
+                    apple: apple
+                ))
+            }
+        }
+
+        let outputURL = URL(fileURLWithPath: options.outDir)
+            .appendingPathComponent("avista-apple-counts.json")
+        try FileManager.default.createDirectory(
+            at: outputURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true,
+            attributes: nil
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(rows).write(to: outputURL, options: .atomic)
+
+        print("avista-apple-counts: rows=\(rows.count) ok=\(ok) missing=\(missing)")
+        return missing == 0 ? 0 : 1
     }
 
     private func runDry(manifest: CorpusManifest, audioStates: [String: AudioLoadState]) -> Int32 {
