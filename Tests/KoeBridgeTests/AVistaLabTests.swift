@@ -34,6 +34,71 @@ struct AVistaLabTests {
         fields.merge(overrides) { _, new in new }
         return try AVistaWire.result(data(fields), id: id, hello: hello(), selected: "auto")
     }
+    @Test func measurementMetadataOmitsRecognitionText() throws {
+        let answer = try result([
+            "text": "this must not be exported",
+            "peak_rss_bytes": 12345
+        ])
+        let take = UUID()
+        let metadata = AVistaTakeMetadata.make(takeID: take, clip: clip, result: answer,
+                                               exportedAt: "2026-01-02T03:04:05Z")
+        let data = try JSONEncoder().encode(metadata)
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        #expect(object["text"] == nil)
+        #expect(metadata.take_id == take.uuidString.lowercased())
+        #expect(metadata.exported_at == "2026-01-02T03:04:05Z")
+        #expect(metadata.duration_ms == clip.duration)
+        #expect(metadata.audio_offset_ms == clip.audioOffset)
+        #expect(metadata.video_offset_ms == clip.videoOffset)
+        #expect(metadata.fps == clip.fps)
+        #expect(metadata.frames_total == answer.frames_total)
+        #expect(metadata.frames_mouth_detected == answer.frames_mouth_detected)
+        #expect(metadata.sync_offset_ms == answer.sync_offset_ms)
+        #expect(metadata.device == answer.device)
+        #expect(metadata.model_revision == answer.model_revision)
+        #expect(metadata.timing_total_ms == answer.timings_ms.total)
+        #expect(metadata.peak_rss_bytes == 12345)
+    }
+    @Test func measurementExportWritesPrivateMatchingFiles() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("koebridge-measurement-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let audio = root.appendingPathComponent("audio.wav")
+        let wav = try AVistaFiles.wav(Data([0, 0, 1, 0]))
+        try wav.write(to: audio)
+        let metadata = AVistaTakeMetadata.make(takeID: UUID(), clip: clip, result: try result(),
+                                               exportedAt: "2026-01-02T03:04:05Z")
+
+        try AVistaMeasurement.export(audio: audio, metadata: metadata, folder: root)
+
+        let exportedAudio = root.appendingPathComponent("take-\(metadata.take_id).wav")
+        let exportedMetadata = root.appendingPathComponent("take-\(metadata.take_id).json")
+        var audioStat = stat()
+        var metadataStat = stat()
+        #expect(lstat(exportedAudio.path, &audioStat) == 0)
+        #expect(lstat(exportedMetadata.path, &metadataStat) == 0)
+        #expect((audioStat.st_mode & 0o7777) == 0o600)
+        #expect((metadataStat.st_mode & 0o7777) == 0o600)
+        #expect(try Data(contentsOf: exportedAudio) == wav)
+        #expect(try JSONDecoder().decode(AVistaTakeMetadata.self,
+                                        from: Data(contentsOf: exportedMetadata)) == metadata)
+    }
+    @Test func measurementExportFailureLeavesNoPartialFiles() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("koebridge-measurement-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let metadata = AVistaTakeMetadata.make(takeID: UUID(), clip: clip, result: try result(),
+                                               exportedAt: "2026-01-02T03:04:05Z")
+
+        #expect(throws: AVistaFault.measurement) {
+            try AVistaMeasurement.export(audio: root.appendingPathComponent("missing.wav"),
+                                         metadata: metadata, folder: root)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
     @Test func uniform25FPSAdmitted() throws {
         var timing = AVistaCadence()
         for i in 0..<125 { try timing.append(Double(i) / 25) }
