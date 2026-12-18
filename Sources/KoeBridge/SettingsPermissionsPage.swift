@@ -179,18 +179,24 @@ struct SettingsPermissionsPage: View {
             VStack(alignment: .trailing, spacing: 9) {
                 SettingsPermissionStatusBadge(status: status)
                 if status == .granted {
-                    Button("案内を開く") { showPermissions() }.settingsControlFocus(focusID)
+                    Button("案内を開く") { showPermissions() }
+                        .accessibilityLabel(Text("案内を開く：\(title)"))
+                        .settingsControlFocus(focusID)
                     Text("操作不要")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else if status == .prerequisite {
-                    Button("案内を開く") { showPermissions() }.settingsControlFocus(focusID)
+                    Button("案内を開く") { showPermissions() }
+                        .accessibilityLabel(Text("案内を開く：\(title)"))
+                        .settingsControlFocus(focusID)
                     Text("上の許可を先に設定")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: true, vertical: false)
                 } else {
-                    SettingsRowActionButton(buttonTitle, action: action).settingsControlFocus(focusID)
+                    SettingsRowActionButton(buttonTitle, action: action)
+                        .accessibilityLabel(Text("\(buttonTitle)：\(title)"))
+                        .settingsControlFocus(focusID)
                         .disabled(!canRequest)
                 }
             }

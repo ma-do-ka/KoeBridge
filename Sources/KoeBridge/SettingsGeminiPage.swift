@@ -133,6 +133,8 @@ struct SettingsGeminiPage: View {
                                 .font(.system(size: 12)).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             TextEditor(text: $controller.vocabulary)
+                                .accessibilityLabel("固有名詞・専門用語を登録")
+                                .accessibilityHint("1行に1語を入力します。「登録した用語を使う」がオンのときに使われます。")
                                 .settingsControlFocus("words").settingsTarget("words")
                                 .font(.system(.body, design: .monospaced))
                                 .frame(minHeight: 125)

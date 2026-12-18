@@ -32,8 +32,13 @@ struct TakeRecoveryView: View {
                 }
             }
             if items.isEmpty {
-                ContentUnavailableView("復旧待ちの文章はありません", systemImage: "tray",
-                    description: Text("入力できなかった文章や確認が必要な文章をここに表示します。"))
+                if !controller.historyProblem.isEmpty || controller.rejectedHistoryText != nil {
+                    ContentUnavailableView("一覧に表示できる復旧項目がありません", systemImage: "exclamationmark.triangle",
+                                           description: Text("上の履歴の警告や未保存の結果を確認してください。"))
+                } else {
+                    ContentUnavailableView("復旧待ちの文章はありません", systemImage: "tray",
+                                           description: Text("入力できなかった文章や確認が必要な文章をここに表示します。"))
+                }
             } else {
                 HStack(alignment: .top, spacing: 14) {
                     List(selection: $selectedID) {
