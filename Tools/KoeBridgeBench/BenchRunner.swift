@@ -32,6 +32,24 @@ final class BenchRunner {
         let condition: String
         let n_ref: Int
         let apple: Int?
+
+        private enum CodingKeys: String, CodingKey {
+            case take, condition, n_ref, apple
+        }
+
+        // The downstream reducer requires the "apple" key on every row;
+        // synthesized encoding would omit it when nil instead of writing null.
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(take, forKey: .take)
+            try container.encode(condition, forKey: .condition)
+            try container.encode(n_ref, forKey: .n_ref)
+            if let apple {
+                try container.encode(apple, forKey: .apple)
+            } else {
+                try container.encodeNil(forKey: .apple)
+            }
+        }
     }
 
     private func runAVistaAppleCounts() async throws -> Int32 {
