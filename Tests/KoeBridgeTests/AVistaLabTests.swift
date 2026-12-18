@@ -464,5 +464,40 @@ struct AVistaLabTests {
         #expect(alert.message.contains(AVistaFault.cleanup.message))
         #expect(alert.message.contains("AVistaラボページ"))
     }
+    @MainActor @Test func discoverDefaultSidecarFindsExecutableAndManifest() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fileManager.removeItem(at: root) }
+        let sidecar = root.appendingPathComponent("sidecar", isDirectory: true)
+        let executable = sidecar.appendingPathComponent("avista_v1")
+        let manifest = sidecar.appendingPathComponent("MODEL_MANIFEST.json")
+        try fileManager.createDirectory(at: sidecar, withIntermediateDirectories: true)
+        try Data().write(to: executable)
+        try Data().write(to: manifest)
+        try fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o755)],
+                                      ofItemAtPath: executable.path)
+        let discovered = AVistaLab.discoverDefaultSidecar(in: root, fileManager: fileManager)
+        #expect(discovered?.executable == executable.resolvingSymlinksInPath())
+        #expect(discovered?.manifest == manifest.resolvingSymlinksInPath())
+    }
+    @MainActor @Test func discoverDefaultSidecarRejectsMissingManifestAndNonExecutable() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fileManager.removeItem(at: root) }
+        let sidecar = root.appendingPathComponent("sidecar", isDirectory: true)
+        let executable = sidecar.appendingPathComponent("avista_v1")
+        let manifest = sidecar.appendingPathComponent("MODEL_MANIFEST.json")
+        try fileManager.createDirectory(at: sidecar, withIntermediateDirectories: true)
+        try Data().write(to: executable)
+        try fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o755)],
+                                      ofItemAtPath: executable.path)
+        #expect(AVistaLab.discoverDefaultSidecar(in: root, fileManager: fileManager) == nil)
+        try Data().write(to: manifest)
+        try fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o644)],
+                                      ofItemAtPath: executable.path)
+        #expect(AVistaLab.discoverDefaultSidecar(in: root, fileManager: fileManager) == nil)
+    }
 }
 #endif

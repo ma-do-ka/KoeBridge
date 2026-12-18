@@ -60,6 +60,7 @@ final class AVistaLab: ObservableObject {
     @Published private(set) var clip: AVistaClip?
     @Published private(set) var session: AVCaptureSession?
     @Published var device = "auto"
+    @Published private(set) var sidecarIsDefault = false
     @Published var measurementMode = false
     private var child: AVistaProcess?
     private var files: AVistaFiles?
@@ -89,9 +90,35 @@ final class AVistaLab: ObservableObject {
         guard phase == .off else { return }
         do { try AVistaFiles.sweep() } catch { set(.failure(.cleanup)) }
     }
+    static var defaultSidecarRoot: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("KoeBridge", isDirectory: true)
+            .appendingPathComponent("AVista", isDirectory: true)
+    }
+    /// The fixed layout is `<root>/sidecar/avista_v1` plus `<root>/sidecar/MODEL_MANIFEST.json`.
+    /// Returns the pair only when both resolve to regular files and the entry is executable.
+    static func discoverDefaultSidecar(in root: URL,
+                                       fileManager: FileManager = .default) -> (executable: URL, manifest: URL)? {
+        let sidecar = root.appendingPathComponent("sidecar", isDirectory: true)
+        let executable = sidecar.appendingPathComponent("avista_v1").resolvingSymlinksInPath()
+        let manifest = sidecar.appendingPathComponent("MODEL_MANIFEST.json").resolvingSymlinksInPath()
+        func isRegularFile(_ url: URL) -> Bool {
+            guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
+                  let type = attributes[.type] as? FileAttributeType else { return false }
+            return type == .typeRegular
+        }
+        guard isRegularFile(executable), isRegularFile(manifest),
+              fileManager.isExecutableFile(atPath: executable.path) else { return nil }
+        return (executable, manifest)
+    }
     func enable() {
         guard live, phase == .off else { return }
         set(.setup)
+        if executable == nil, let found = Self.discoverDefaultSidecar(in: Self.defaultSidecarRoot) {
+            executable = found.executable
+            manifest = found.manifest
+            sidecarIsDefault = true
+        }
     }
     func pick(binary: Bool) {
         guard live, configurable else { return }
@@ -102,6 +129,7 @@ final class AVistaLab: ObservableObject {
         panel.resolvesAliases = false
         guard panel.runModal() == .OK, let url = panel.url, live, configurable else { return }
         if binary { executable = url } else { manifest = url }
+        sidecarIsDefault = false
     }
     func connect() {
         guard live, configurable, let executable, let manifest else { return }
@@ -252,6 +280,7 @@ final class AVistaLab: ObservableObject {
         clip = nil
         executable = nil
         manifest = nil
+        sidecarIsDefault = false
         Task {
             if let capture {
                 guard await capture.cancel() else { finishStop(.teardown, confirmed: false); return }
