@@ -56,6 +56,14 @@ struct SettingsAVistaPage: View {
                 Text(lab.manifest?.lastPathComponent ?? "未設定").lineLimit(1).truncationMode(.middle)
                 Button("選択…") { lab.pick(binary: false) }.accessibilityLabel("モデルのmanifestを選択")
             }
+            if lab.sidecarIsDefault {
+                Text("既定フォルダから検出しました。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            LabeledContent("固定リビジョン") {
+                Text("\(String(AVistaSpec.revision.prefix(8))) / \(String(AVistaSpec.weights.prefix(8)))")
+                    .monospacedDigit()
+            }
             Toggle("測定モード（削除前に音声と数値メタデータを測定フォルダへ保存）", isOn: $lab.measurementMode)
                 .disabled(!lab.configurable)
             Text("測定モードでは音声が測定フォルダに残ります。通常は処理後に削除します。")
