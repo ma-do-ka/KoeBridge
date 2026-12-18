@@ -33,6 +33,8 @@
 	<string>会議モードを有効にした場合のみ、システム音声を取得してマイクと区別して文字起こしします。GeminiではGoogle APIへ送信します。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>開発者専用AVista βラボを明示的に開始したときだけ、口元映像を取得します。通常の音声入力ではカメラを使いません。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>音声入力のためにマイク音声を取得します。GeminiモードではGoogle APIへ送信します。</string>
 	<key>NSScreenCaptureUsageDescription</key>
