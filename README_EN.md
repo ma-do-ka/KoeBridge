@@ -7,13 +7,15 @@
 
 ## Download
 
-**[KoeBridge v1.1.4 (Build 31) — Universal macOS ZIP](https://github.com/ma-do-ka/KoeBridge/releases/download/v1.1.4/KoeBridge-v1.1.4-macOS-universal-development.zip)**  
-[Release details](https://github.com/ma-do-ka/KoeBridge/releases/tag/v1.1.4) · [SHA-256](https://github.com/ma-do-ka/KoeBridge/releases/download/v1.1.4/SHA256SUMS.txt)
+**[KoeBridge v2.1.0 (Build 101) — Universal macOS ZIP](https://github.com/ma-do-ka/KoeBridge/releases/download/v2.1.0/KoeBridge-v2.1.0-macOS-universal-development.zip)**  
+[Release details](https://github.com/ma-do-ka/KoeBridge/releases/tag/v2.1.0)
+
+The release has a single asset, the ZIP; there is no `SHA256SUMS.txt`. The ZIP is 10,388,767 bytes, with SHA-256 `4f3226ad5a3881132846eb46c53edb8d75363c57b5ff6bb40fe838ddbe264832`.
 
 > [!IMPORTANT]
-> **v1.1.4 improves diagnostic retention and per-recording summaries; it does not claim to fix intermittent typing failures.** After replacing the app, confirm **1.1.4 / ビルド：31** under **設定 → 情報**, and avoid launching an older copy from another folder.
+> After replacing the app, confirm **2.1.0 / ビルド：101** under **設定 → KoeBridgeについて**, and avoid launching an older copy from another folder.
 >
-> This is an **ad-hoc-signed development build, not Developer ID signed or Apple-notarized**. Quit KoeBridge and back up your existing app before replacing it. macOS may require privacy permissions again. There is no need to disable macOS protections globally.
+> This is a **development build signed with an Apple Development certificate (not ad-hoc signed)**. It is not presented as an Apple-notarized distribution, so Gatekeeper may show a warning on first launch. Check where you downloaded it from and the SHA-256 above; if in doubt, build from source instead. Quit KoeBridge and back up your existing app before replacing it. macOS may require privacy permissions again. Do not disable macOS protections globally.
 
 ### Headsets in use
 
@@ -55,7 +57,7 @@ You can begin another recording immediately after stopping the previous one. If 
 
 | Feature | What it does |
 | --- | --- |
-| Speech engines | Gemini 3.5 Transcribe Live (your API key and internet required) or Apple on-device recognition on supported Macs |
+| Speech engines | Gemini 3.5 Transcribe Live or AmiVoice (both cloud services; your own API key and internet required), or Apple on-device recognition on supported Macs. See [AmiVoice integration](docs/amivoice-and-benchmark.md) (Japanese) |
 | Dictation controls | One shortcut starts and stops recording; selectable keys include F8 and right Command |
 | Continuous dictation | Starts another take immediately; preserves result order and checks destination safety |
 | Transcription style | Verbatim, readable, or AI-agent instruction formatting; no accuracy guarantee |
@@ -71,12 +73,13 @@ This is a native Swift app and needs no Electron runtime or always-on Python/web
 
 Open **KoeBridge → 設定…** from the menu bar:
 
-- **音声入力**: Recognition engine, recording key, automatic typing.
-- **Gemini**: API key (saved in macOS Keychain), transcription style, terminology assistance, context checks.
-- **利用許可**: Microphone, Accessibility, event-posting and related permission status.
-- **履歴と記録**: Local history and opt-in troubleshooting records (default OFF).
-- **利用統計**: Attempt counts, submitted audio duration and available token reports.
-- **情報**: Update checking; automatic installation is not provided.
+- **音声入力**: Recognition engine (Gemini / AmiVoice / Apple) and automatic typing.
+- **AI・Gemini**: Gemini API key (saved in macOS Keychain), transcription style, terminology assistance, context checks.
+- **AmiVoice**: AmiVoice API key (saved in macOS Keychain), recognition engine, privacy and cost.
+- **ショートカット**: Recording key and other shortcuts.
+- **権限**: Microphone, Accessibility, event-posting and related permission status.
+- **履歴とデータ**: Local history, usage counts, and opt-in troubleshooting records (default OFF).
+- **KoeBridgeについて**: Version and update checking; no unattended installation.
 
 ## When words appear without speaking
 
@@ -84,22 +87,22 @@ Build 29's RMS/modulation thresholds could accept fluctuating environmental nois
 
 An unconfirmed, failed or timed-out classification cannot authorize live transcript display or automatic typing. Nonzero uncertain audio can still be recognized after stopping, with any resulting text available in local history. This can delay the first preview or require manual recovery of a quiet/short utterance. The classifier is not infallible and does not distinguish the user's intention from a television or another person's voice. Words such as “GitHub” are **not blacklisted**, and vocabulary selections are unchanged.
 
-See the [Build 30 release notes and validation limits](docs/releases/v1.1.3.md). The user's real microphone, room noise, recognition API and target-app workflow are not validated by CI. v1.1.4 retains these safeguards.
+See the [Build 30 release notes and validation limits](docs/releases/v1.1.3.md). The user's real microphone, room noise, recognition API and target-app workflow are not validated by CI. The current release retains these safeguards.
 
 ## When text doesn't appear
 
 1. Click the desired text field **before starting recording**. Check whether focus changed during dictation.
-2. Open **設定 → 利用許可** to inspect Accessibility and event-posting permissions; they may need reapproval after replacing an ad-hoc-signed app.
+2. Open **設定 → 権限** to inspect Accessibility and event-posting permissions; they may need reapproval after replacing the app.
 3. Recover the recognized text via **認識履歴（直近10件）…** in the menu bar.
-4. For recurring failures, turn on **設定 → 履歴と記録 → 問題調査用の記録を残す**. Reproduce the problem and inspect `~/Library/Logs/KoeBridge.log` (and `.log.1` if present). v1.1.4 adds `input_summary v=2` sections to locate a recording's target and outcome even when its time is unknown. See the [diagnostic guide](docs/input-diagnostics.md) and [v1.1.4 notes](docs/releases/v1.1.4.md).
+4. For recurring failures, turn on **設定 → 履歴とデータ → 問題調査用の記録を残す**. Reproduce the problem and inspect `~/Library/Logs/KoeBridge.log` (and `.log.1` if present). The `input_summary v=2` sections help locate a recording's target and outcome even when its time is unknown. See the [diagnostic guide](docs/input-diagnostics.md) and [v1.1.4 notes](docs/releases/v1.1.4.md).
 
 Diagnostics remain off by default, use the retention limits shown in Settings, and **do not log transcripts, input-field contents, audio, API keys, window titles, URLs or content hashes**. Logs are not uploaded automatically. A trace from the affected Mac is required to establish the actual cause of an intermittent failure; old traces can be lost to rotation.
 
 ## API cost and privacy
 
-Gemini mode uploads microphone audio to the Google API and may incur usage fees. Apple's on-device mode, where supported, does not require a Gemini API key. Speech classification itself runs on the Mac without an additional external API call; Gemini recognition, including review-only recovery after stopping, may still incur normal API charges.
+Gemini mode uploads microphone audio to the Google API and may incur usage fees. AmiVoice mode uploads microphone audio to the AmiVoice cloud (recognition uses its `nolog`, no-log-storage endpoint) under your own API key and may also incur usage fees; check the in-app explanation before enabling optional vocabulary sync. See [AmiVoice integration](docs/amivoice-and-benchmark.md) (Japanese). Apple's on-device mode, where supported, does not require a Gemini API key. Speech classification itself runs on the Mac without an additional external API call; Gemini recognition, including review-only recovery after stopping, may still incur normal API charges.
 
-Google AI Pro membership alone does not imply free or unlimited Gemini API access; check your actual billing eligibility. KoeBridge does not set an automatic API spending limit.
+Google AI Pro membership alone does not imply free or unlimited Gemini API access; check your actual billing eligibility. KoeBridge does not set an automatic spending limit for either cloud API.
 
 Transcript history retains up to 500 **plaintext** entries locally; protect your Mac account and backups. Audio retention is independently opt-in (default OFF), using separate WAV files for at most 7 days / 250 MB total / 14 MB PCM per record. See [meeting mode, retention and replay](docs/meeting-and-retention.md). See [cost estimates](docs/cost-estimate.md) and [security details](SECURITY.md).
 
@@ -130,6 +133,7 @@ See [test coverage and limitations](TEST_REPORT.md). CI cannot establish that ea
 
 ## Recent changes
 
+- [v2.1.0 / Build 101](https://github.com/ma-do-ka/KoeBridge/releases/tag/v2.1.0): Current development release; see Download above and the release page for the asset and cautions.
 - [v1.1.4 / Build 31](docs/releases/v1.1.4.md): Retains important delivery evidence and adds per-recording summaries; does not relax input safety checks.
 - [v1.1.3 / Build 30](docs/releases/v1.1.3.md): Replaces Build 29's inadequate energy-only gate with native speech classification and deferred leading-audio admission.
 - [v1.1.2](docs/releases/v1.1.2.md): Opt-in input-failure diagnostics, clear AX-unavailable vs. actual selection/focus changes, restored AX messaging timeout.
