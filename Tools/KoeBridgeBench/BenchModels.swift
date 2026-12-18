@@ -61,6 +61,8 @@ struct BenchOptions: Sendable {
     var usdJPY = BenchmarkCost.defaultUSDJPY
     var monthlyCapSeconds = 2_700.0
     var vocabFile: String?
+    var avistaClipsDir: String?
+    var avistaReferencesPath: String?
 
     static let usage = """
     Usage: swift run KoeBridgeBench [options]
@@ -68,6 +70,8 @@ struct BenchOptions: Sendable {
     Modes:
       --dry-run                         Validate manifest/audio without network calls (default)
       --live                            Run cloud/local engines (explicit opt-in)
+      --clips DIR + --references PATH   Run AVista Apple comparison mode
+                                      Outputs numeric AVista Apple edit counts only
 
     Options:
       --manifest PATH                   Corpus manifest (default: Tools/KoeBridgeBench/corpus/manifest.json)
@@ -80,6 +84,8 @@ struct BenchOptions: Sendable {
       --usd-jpy RATE                    FX rate for cost estimates (default: 158)
       --monthly-cap-seconds SECONDS     AmiVoice monthly safety cap (default: 2700)
       --vocab-file PATH                 Optional secondary vocabulary-ablation arm
+      --clips DIR                       AVista generated WAV directory
+      --references PATH                 AVista references JSON path
       --help                            Show this help
     """
 
@@ -169,6 +175,10 @@ struct BenchOptions: Sendable {
                 options.monthlyCapSeconds = value
             } else if matches(argument, "--vocab-file") {
                 options.vocabFile = expandHome(try takeValue(argument, "--vocab-file"))
+            } else if matches(argument, "--clips") {
+                options.avistaClipsDir = expandHome(try takeValue(argument, "--clips"))
+            } else if matches(argument, "--references") {
+                options.avistaReferencesPath = expandHome(try takeValue(argument, "--references"))
             } else {
                 throw BenchFailure.usage("未知の引数です: \(argument)\n\n" + Self.usage)
             }
@@ -177,6 +187,9 @@ struct BenchOptions: Sendable {
 
         if sawLive && sawDryRun {
             throw BenchFailure.usage("--live と --dry-run は同時に指定できません")
+        }
+        if (options.avistaClipsDir != nil) != (options.avistaReferencesPath != nil) {
+            throw BenchFailure.usage("--clips と --references は両方指定してください")
         }
         return options
     }
