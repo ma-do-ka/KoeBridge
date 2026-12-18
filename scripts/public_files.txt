@@ -24,6 +24,11 @@ Resources/KoeBridge_AppIcon.icns
 Resources/KoeBridge_AppIcon_1024.png
 Resources/Sparkle-LICENSE.txt
 SECURITY.md
+Sources/KoeBridge/AVistaCapture.swift
+Sources/KoeBridge/AVistaFiles.swift
+Sources/KoeBridge/AVistaLab.swift
+Sources/KoeBridge/AVistaProcess.swift
+Sources/KoeBridge/AVistaWire.swift
 Sources/KoeBridge/BenchRecordingCoordinator.swift
 Sources/KoeBridge/ContextCapture.swift
 Sources/KoeBridge/DeliveryRecovery.swift
@@ -64,6 +69,7 @@ Sources/KoeBridge/PreviewView.swift
 Sources/KoeBridge/ProfileTypingTrial.swift
 Sources/KoeBridge/RecordingShortcut.swift
 Sources/KoeBridge/RetainedAudioStore.swift
+Sources/KoeBridge/SettingsAVistaPage.swift
 Sources/KoeBridge/SettingsAmiVoicePage.swift
 Sources/KoeBridge/SettingsAppProfilesPage.swift
 Sources/KoeBridge/SettingsAppearance.swift
@@ -362,6 +368,7 @@ Tests/KoeBridgeCoreTests/VoiceCommandTests.swift
 Tests/KoeBridgeTapFixtures/FakeTapNode.m
 Tests/KoeBridgeTapFixtures/include/KoeBridgeTapFixtures.h
 Tests/KoeBridgeTestSupport/HistoryStressFixture.swift
+Tests/KoeBridgeTests/AVistaLabTests.swift
 Tests/KoeBridgeTests/AmiVoiceWebSocketConnectionTests.swift
 Tests/KoeBridgeTests/BenchRecordingCoordinatorTests.swift
 Tests/KoeBridgeTests/Build73DeliveryTests.swift

@@ -64,6 +64,6 @@ extension SettingsSection {
     /// The bench-recording page stays hidden from the sidebar, search index,
     /// and programmatic navigation until the hidden unlock is active.
     public func isAvailable(developerToolsUnlocked: Bool) -> Bool {
-        self != .bench || developerToolsUnlocked
+        (self != .bench && self != .avista) || developerToolsUnlocked
     }
 }

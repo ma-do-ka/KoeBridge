@@ -40,7 +40,7 @@ struct SettingsNavigationSelfTests {
 
     func amiVoiceSectionAndSearchCatalogEntriesRouteCorrectly() throws {
         check(SettingsSection.allCases.map(\.rawValue) == [
-            "general", "voice", "gemini", "amivoice", "shortcuts", "profiles", "history", "permissions", "about", "bench"
+            "general", "voice", "gemini", "amivoice", "shortcuts", "profiles", "history", "permissions", "about", "bench", "avista"
         ])
         check(SettingsSection.amivoice.group == "基本")
         check(SettingsSection.bench.group == "開発ツール")

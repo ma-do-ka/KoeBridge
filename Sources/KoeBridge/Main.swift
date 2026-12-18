@@ -301,6 +301,13 @@ enum ApplicationRelauncher {
         PermissionGuide.shared.refresh()
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if AVistaLab.deferApplicationTermination({ [weak sender] confirmed in
+            sender?.reply(toApplicationShouldTerminate: confirmed)
+        }) { return .terminateLater }
+        return .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         updateCheckTimer?.invalidate()
         updateCheckTimer = nil

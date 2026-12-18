@@ -1,0 +1,171 @@
+#if os(macOS)
+import SwiftUI
+import AppKit
+import AVFoundation
+import KoeBridgeCore
+
+struct SettingsAVistaPage: View {
+    @ObservedObject var controller: VoiceController
+    @StateObject private var lab = AVistaLab.shared
+    @AppStorage(DeveloperToolsUnlockStore.defaultsKey) private var unlocked = false
+
+    var body: some View {
+        SettingsPageScrollView(section: .avista, focusRequest: nil) {
+            VStack(alignment: .leading, spacing: 16) {
+                Label(lab.phase.label, systemImage: symbol)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("ラボの状態：\(lab.phase.label)")
+                Text("カメラはプレビュー開始後、マイクは録画操作後に使います。最長60秒。音声と映像は処理後に削除します。")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if lab.configurable { configuration }
+                if let h = lab.hello { connection(h) }
+                if let session = lab.session {
+                    AVistaPreview(session: session)
+                        .frame(maxWidth: .infinity).frame(height: 176)
+                        .accessibilityLabel("カメラのプレビュー")
+                }
+                controls
+                if let result = lab.result { output(result) }
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(AVistaWindowObserver { lab.stop() })
+        .onAppear { lab.appeared() }
+        .onDisappear { lab.leave() }
+        .onChange(of: unlocked) { _, value in if !value { lab.leave() } }
+    }
+    private var symbol: String {
+        switch lab.phase {
+        case .recording: return "record.circle.fill"
+        case .failure: return "exclamationmark.triangle"
+        case .result: return "checkmark.circle"
+        default: return "video"
+        }
+    }
+    private var configuration: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("選んだプログラムを起動し、一時ファイルへのアクセスを許可します。信頼できるローカル版だけを選んでください。")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            LabeledContent("実行ファイル") {
+                Text(lab.executable?.lastPathComponent ?? "未設定").lineLimit(1).truncationMode(.middle)
+                Button("選択…") { lab.pick(binary: true) }.accessibilityLabel("実行ファイルを選択")
+            }
+            LabeledContent("モデルの設定") {
+                Text(lab.manifest?.lastPathComponent ?? "未設定").lineLimit(1).truncationMode(.middle)
+                Button("選択…") { lab.pick(binary: false) }.accessibilityLabel("モデルのmanifestを選択")
+            }
+        }
+    }
+    private func connection(_ h: AVistaHello) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("AVista Base · \(h.sidecar_version) · \(String(h.model_revision.prefix(8))) · オフライン")
+                .font(.callout.monospacedDigit()).fixedSize(horizontal: false, vertical: true)
+            if !lab.didRecognize {
+                Text("接続を確認しました。モデルの実ファイルは初回認識時に照合します。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Picker("処理する機器", selection: $lab.device) {
+                Text("自動").tag("auto")
+                if h.devices.cpu { Text("CPU").tag("cpu") }
+                if h.devices.mps { Text("MPS").tag("mps") }
+            }.disabled(lab.phase != .ready && lab.phase != .preview && lab.phase != .result)
+        }
+    }
+    @ViewBuilder private var controls: some View {
+        HStack(spacing: 12) {
+            Group {
+                switch lab.phase {
+                case .off:
+                    Button("今回だけ有効にする") { lab.enable() }
+                case .setup:
+                    Button("認識プロセスを開始") { lab.connect() }
+                        .disabled(lab.executable == nil || lab.manifest == nil)
+                case .ready, .result:
+                    Button("プレビュー開始") { lab.preview(controller) }
+                case .preview:
+                    Button("録画開始") { lab.record(controller) }
+                case .recording:
+                    Button("録画を終了して認識") { lab.finish() }
+                case .failure:
+                    Button("停止状態に戻す") { lab.stop() }
+                default:
+                    ProgressView().controlSize(.small)
+                }
+            }.buttonStyle(.borderedProminent)
+            switch lab.phase {
+            case .off, .failure, .stopping: EmptyView()
+            case .setup, .ready, .result:
+                Button("ラボを停止") { lab.stop() }
+            default:
+                Button("取り消して停止") { lab.stop(.cancelled) }.keyboardShortcut(.cancelAction)
+            }
+        }
+    }
+    private func output(_ result: AVistaResult) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Divider()
+            LabeledContent("処理時間（\(result.device.uppercased())）") {
+                Text(String(format: "%.0f ms", result.timings_ms.total)).monospacedDigit()
+            }
+            LabeledContent("口元を確認できた割合") {
+                Text(String(format: "%.1f %%", result.mouthPercent)).monospacedDigit()
+            }
+            if let clip = lab.clip {
+                LabeledContent("実測 fps ／ 音声・映像の開始差") {
+                    Text(String(format: "%.1f ／ %d ms・%d ms", clip.fps, clip.audioOffset, clip.videoOffset))
+                        .monospacedDigit()
+                }
+            }
+            if result.mouthPercent < 80 || !result.warnings.isEmpty {
+                Text("口元の検出率または入力に注意が必要です。認識結果を確認してください。")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(verbatim: result.text.isEmpty ? "認識結果は空です。" : result.text)
+                .privacySensitive().fixedSize(horizontal: false, vertical: true)
+            Button("結果をコピー") { lab.copy() }.disabled(result.text.isEmpty)
+        }
+    }
+}
+
+private struct AVistaPreview: NSViewRepresentable {
+    let session: AVCaptureSession
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let layer = AVCaptureVideoPreviewLayer(session: session)
+        layer.videoGravity = .resizeAspect
+        view.layer = layer
+        view.wantsLayer = true
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) {}
+    static func dismantleNSView(_ view: NSView, coordinator: ()) {
+        (view.layer as? AVCaptureVideoPreviewLayer)?.session = nil
+    }
+}
+
+/// The settings window is reused after closing; disappearance alone is not a reliable stop.
+private struct AVistaWindowObserver: NSViewRepresentable {
+    let stop: () -> Void
+    final class Marker: NSView {
+        var stop: (() -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let nc = NotificationCenter.default
+            nc.removeObserver(self)
+            guard let window else { return }
+            for event in [NSWindow.willCloseNotification, NSWindow.willMiniaturizeNotification] {
+                nc.addObserver(self, selector: #selector(end(_:)), name: event, object: window)
+            }
+        }
+        @objc private func end(_ note: Notification) { stop?() }
+    }
+    func makeNSView(context: Context) -> Marker {
+        let marker = Marker()
+        marker.stop = stop
+        return marker
+    }
+    func updateNSView(_ view: Marker, context: Context) { view.stop = stop }
+}
+#endif

@@ -4,7 +4,7 @@ import Testing
 
 struct SettingsNavigationTests {
     @Test func sidebarCoversEveryPageInClearGroups() {
-        #expect(SettingsSection.allCases.map(\.title) == ["一般", "音声入力", "AI・Gemini", "AmiVoice", "ショートカット", "アプリ別", "履歴とデータ", "権限", "KoeBridgeについて", "ベンチ録音"])
+        #expect(SettingsSection.allCases.map(\.title) == ["一般", "音声入力", "AI・Gemini", "AmiVoice", "ショートカット", "アプリ別", "履歴とデータ", "権限", "KoeBridgeについて", "ベンチ録音", "AVista βラボ"])
         #expect(SettingsSection.voice.group == "基本")
         #expect(SettingsSection.amivoice.group == "基本")
         #expect(SettingsSection.permissions.group == "データと安全")
