@@ -256,6 +256,7 @@ Sources/KoeBridgeSelfTest/ModifierToggleDetectorTests.swift
 Sources/KoeBridgeSelfTest/OrderedResultBufferTests.swift
 Sources/KoeBridgeSelfTest/OverlayFeedbackTests.swift
 Sources/KoeBridgeSelfTest/PermissionSetupPolicyTests.swift
+Sources/KoeBridgeSelfTest/PopoverDismissalPolicyTests.swift
 Sources/KoeBridgeSelfTest/PersistenceRecoveryTests.swift
 Sources/KoeBridgeSelfTest/PostProcessingTests.swift
 Sources/KoeBridgeSelfTest/ProtectedAppsTests.swift
@@ -383,6 +384,7 @@ Tests/KoeBridgeTests/MicrophoneRecoveryTests.swift
 Tests/KoeBridgeTests/ModeAInjectionTests.swift
 Tests/KoeBridgeTests/OutputVolumeGuardTests.swift
 Tests/KoeBridgeTests/PopoverDismissalPolicyTests.swift
+Tests/KoeBridgeTests/PopoverDismissalWiringTests.swift
 Tests/KoeBridgeTests/RetainedAudioStoreTests.swift
 Tests/KoeBridgeTests/ShortcutConflictTests.swift
 Tests/KoeBridgeTests/TakeStreamingContextTests.swift

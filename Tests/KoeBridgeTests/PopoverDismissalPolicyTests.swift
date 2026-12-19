@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import KoeBridgeCore
+import KoeBridgeCore
 
 struct PopoverDismissalPolicyTests {
     private let button = NSRect(x: 1000, y: 880, width: 40, height: 24)
@@ -8,82 +8,167 @@ struct PopoverDismissalPolicyTests {
     private let hover = NSRect(x: 534, y: 500, width: 360, height: 360)
     private let outside = NSPoint(x: 100, y: 100)
 
+    // NOTE: in this target (Swift 5 language mode), a mutating call inside
+    // `#expect(...)` does not compile, so every `evaluate` result is bound to
+    // a local first. Verified by CI bisection probes #219 (pass) / #220
+    // (fail) on 2026-12-19.
+
     @Test func freshPressOutsideEveryRegionCloses() {
         var policy = PopoverDismissalPolicy()
-        #expect(policy.evaluate(pointer: outside, mousePressed: true,
-                                buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+        let closes = policy.evaluate(pointer: outside, mousePressed: true,
+                                     buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(closes)
     }
 
     @Test func freshPressInsidePopoverStaysOpen() {
         var policy = PopoverDismissalPolicy()
-        #expect(!policy.evaluate(pointer: NSPoint(x: 1000, y: 600), mousePressed: true,
-                                 buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+        let closes = policy.evaluate(pointer: NSPoint(x: 1000, y: 600), mousePressed: true,
+                                     buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!closes)
     }
 
     @Test func freshPressOnStatusButtonStaysOpen() {
         var policy = PopoverDismissalPolicy()
-        #expect(!policy.evaluate(pointer: NSPoint(x: 1010, y: 890), mousePressed: true,
-                                 buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+        let closes = policy.evaluate(pointer: NSPoint(x: 1010, y: 890), mousePressed: true,
+                                     buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!closes)
     }
 
     @Test func freshPressInsideVisibleHoverPanelStaysOpen() {
         var policy = PopoverDismissalPolicy()
-        #expect(!policy.evaluate(pointer: NSPoint(x: 600, y: 600), mousePressed: true,
-                                 buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
-    }
-
-    @Test func pressAtHoverPanelLocationClosesWhenPanelHidden() {
-        var policy = PopoverDismissalPolicy()
-        #expect(policy.evaluate(pointer: NSPoint(x: 600, y: 600), mousePressed: true,
-                                buttonRect: button, popoverFrame: popover, hoverPanelFrame: nil))
+        let closes = policy.evaluate(pointer: NSPoint(x: 600, y: 600), mousePressed: true,
+                                     buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!closes)
     }
 
     @Test func pressBeganInsideThenDraggedOutsideStaysOpenUntilRelease() {
         var policy = PopoverDismissalPolicy()
-        #expect(!policy.evaluate(pointer: NSPoint(x: 1000, y: 600), mousePressed: true,
-                                 buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
-        #expect(!policy.evaluate(pointer: outside, mousePressed: true,
-                                 buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
-        #expect(!policy.evaluate(pointer: outside, mousePressed: false,
-                                 buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
-        #expect(policy.evaluate(pointer: outside, mousePressed: true,
-                                buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+        let began = policy.evaluate(pointer: NSPoint(x: 1000, y: 600), mousePressed: true,
+                                    buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!began)
+        let dragged = policy.evaluate(pointer: outside, mousePressed: true,
+                                      buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!dragged)
+        let released = policy.evaluate(pointer: outside, mousePressed: false,
+                                       buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!released)
+        #expect(!policy.pressInProgress)
+        let next = policy.evaluate(pointer: outside, mousePressed: true,
+                                   buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(next)
     }
 
     @Test func pointerMovementWithoutPressNeverCloses() {
         var policy = PopoverDismissalPolicy()
-        for _ in 0..<5 {
-            #expect(!policy.evaluate(pointer: outside, mousePressed: false,
-                                     buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
-        }
-        #expect(policy.evaluate(pointer: outside, mousePressed: true,
-                                buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+        let moved = policy.evaluate(pointer: outside, mousePressed: false,
+                                    buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!moved)
+        #expect(!policy.pressInProgress)
     }
 
-    @Test func freshPressOutsideClosesWhenPopoverFrameMissing() {
+    @Test func freshPressOutsideClosesWhenFramesAreMissing() {
         var policy = PopoverDismissalPolicy()
-        #expect(policy.evaluate(pointer: outside, mousePressed: true,
-                                buttonRect: button, popoverFrame: nil, hoverPanelFrame: nil))
+        let closes = policy.evaluate(pointer: outside, mousePressed: true,
+                                     buttonRect: nil, popoverFrame: nil, hoverPanelFrame: nil)
+        #expect(closes)
+    }
+
+    @Test func hiddenHoverPanelFrameDoesNotRetain() {
+        var policy = PopoverDismissalPolicy()
+        let closes = policy.evaluate(pointer: NSPoint(x: 600, y: 600), mousePressed: true,
+                                     buttonRect: button, popoverFrame: popover, hoverPanelFrame: nil)
+        #expect(closes)
     }
 
     @Test func heldPressOutsideFiresOnlyOnce() {
         var policy = PopoverDismissalPolicy()
-        #expect(policy.evaluate(pointer: outside, mousePressed: true,
-                                buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
-        #expect(!policy.evaluate(pointer: outside, mousePressed: true,
-                                 buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+        let first = policy.evaluate(pointer: outside, mousePressed: true,
+                                    buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(first)
+        let stillHeld = policy.evaluate(pointer: outside, mousePressed: true,
+                                        buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!stillHeld)
     }
 
-    @Test func mouseDownCheckMatchesRegions() {
+    @Test func staticCloseCheckMatchesFreshPress() {
         #expect(PopoverDismissalPolicy.shouldCloseOnMouseDown(
             at: outside, buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
         #expect(!PopoverDismissalPolicy.shouldCloseOnMouseDown(
-            at: NSPoint(x: 1010, y: 890), buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
-        #expect(!PopoverDismissalPolicy.shouldCloseOnMouseDown(
-            at: NSPoint(x: 1000, y: 600), buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
-        #expect(!PopoverDismissalPolicy.shouldCloseOnMouseDown(
             at: NSPoint(x: 600, y: 600), buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
-        #expect(PopoverDismissalPolicy.shouldCloseOnMouseDown(
-            at: NSPoint(x: 600, y: 600), buttonRect: button, popoverFrame: popover, hoverPanelFrame: nil))
+    }
+
+    /// Mock trace of the 2026-12-19 incident: the pointer wanders over the
+    /// menu bar without a press (no close), then a press lands on another
+    /// status item — outside every region — and closes exactly once.
+    @Test func incidentReplayTraceClosesOnceAtFirstOutsidePress() {
+        var policy = PopoverDismissalPolicy()
+        let menuBar = NSPoint(x: 700, y: 892)
+        let drift1 = policy.evaluate(pointer: menuBar, mousePressed: false,
+                                     buttonRect: button, popoverFrame: popover, hoverPanelFrame: nil)
+        #expect(!drift1)
+        let drift2 = policy.evaluate(pointer: NSPoint(x: 760, y: 892), mousePressed: false,
+                                     buttonRect: button, popoverFrame: popover, hoverPanelFrame: nil)
+        #expect(!drift2)
+        let press = policy.evaluate(pointer: NSPoint(x: 820, y: 892), mousePressed: true,
+                                    buttonRect: button, popoverFrame: popover, hoverPanelFrame: nil)
+        #expect(press)
+        let stillHeld = policy.evaluate(pointer: NSPoint(x: 820, y: 892), mousePressed: true,
+                                        buttonRect: button, popoverFrame: popover, hoverPanelFrame: nil)
+        #expect(!stillHeld)
+    }
+
+    /// Mock trace of legitimate use: open the popover, hover the history
+    /// panel, press its buttons, move into the popover — never closes.
+    @Test func legitimateUseTraceNeverCloses() {
+        var policy = PopoverDismissalPolicy()
+        let hoverPoint = NSPoint(x: 700, y: 700)
+        let hoverMove = policy.evaluate(pointer: hoverPoint, mousePressed: false,
+                                        buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!hoverMove)
+        let panelPress = policy.evaluate(pointer: hoverPoint, mousePressed: true,
+                                         buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!panelPress)
+        let panelRelease = policy.evaluate(pointer: hoverPoint, mousePressed: false,
+                                           buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!panelRelease)
+        let popoverPress = policy.evaluate(pointer: NSPoint(x: 1000, y: 600), mousePressed: true,
+                                           buttonRect: button, popoverFrame: popover, hoverPanelFrame: nil)
+        #expect(!popoverPress)
+    }
+
+    /// Sampling limit of the 0.1s watchdog, pinned on purpose: a press that
+    /// starts and ends between two ticks is never observed and cannot close
+    /// the popover. (A press the user can act on lasts far longer.)
+    @Test func pressShorterThanTheTickIntervalIsNotObserved() {
+        var policy = PopoverDismissalPolicy()
+        let before = policy.evaluate(pointer: outside, mousePressed: false,
+                                     buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!before)
+        let after = policy.evaluate(pointer: outside, mousePressed: false,
+                                    buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!after)
+        #expect(!policy.pressInProgress)
+    }
+
+    @Test func resetClearsLatchedPress() {
+        var policy = PopoverDismissalPolicy()
+        let began = policy.evaluate(pointer: NSPoint(x: 1000, y: 600), mousePressed: true,
+                                    buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!began)
+        #expect(policy.pressInProgress)
+        policy.reset()
+        #expect(!policy.pressInProgress)
+        let next = policy.evaluate(pointer: outside, mousePressed: true,
+                                   buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(next)
+    }
+
+    /// A press where the hover panel WILL appear is still outside while the
+    /// panel is hidden (hoverPanelFrame == nil), so it closes.
+    @Test func pressAtPanelLocationBeforePanelAppearsCloses() {
+        var policy = PopoverDismissalPolicy()
+        let closes = policy.evaluate(pointer: NSPoint(x: 600, y: 600), mousePressed: true,
+                                     buttonRect: button, popoverFrame: popover, hoverPanelFrame: nil)
+        #expect(closes)
     }
 }
