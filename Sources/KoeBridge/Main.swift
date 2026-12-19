@@ -398,14 +398,16 @@ enum ApplicationRelauncher {
         popoverWatchdog?.invalidate()
         popoverDismissal.reset()
         popoverWatchdog = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            guard let self, self.statusPopover.isShown else { return }
-            if self.popoverDismissal.evaluate(
-                pointer: NSEvent.mouseLocation,
-                mousePressed: NSEvent.pressedMouseButtons != 0,
-                buttonRect: self.statusButtonScreenRect(),
-                popoverFrame: self.statusPopover.contentViewController?.view.window?.frame,
-                hoverPanelFrame: self.historyHoverPanel.visibleFrame) {
-                self.statusPopover.performClose(nil)
+            Task { @MainActor [weak self] in
+                guard let self, self.statusPopover.isShown else { return }
+                if self.popoverDismissal.evaluate(
+                    pointer: NSEvent.mouseLocation,
+                    mousePressed: NSEvent.pressedMouseButtons != 0,
+                    buttonRect: self.statusButtonScreenRect(),
+                    popoverFrame: self.statusPopover.contentViewController?.view.window?.frame,
+                    hoverPanelFrame: self.historyHoverPanel.visibleFrame) {
+                    self.statusPopover.performClose(nil)
+                }
             }
         }
     }
