@@ -141,6 +141,11 @@ final class HistoryPreviewPanel: NSPanel {
         panel?.isVisible == true && panel?.frame.contains(point) == true
     }
 
+    /// Screen frame while visible, for the popover dismissal policy.
+    var visibleFrame: NSRect? {
+        panel?.isVisible == true ? panel?.frame : nil
+    }
+
     private func scheduleDismissal() {
         dismissal?.cancel()
         dismissal = Task { @MainActor [weak self] in
