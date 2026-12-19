@@ -752,3 +752,135 @@ struct AmiVoiceVocabularyManagementTests {
         #expect(AmiVoiceVocabularyManagementCopy.consentAgreeButton == "同意して有効にする")
     }
 }
+
+extension AmiVoiceVocabularyManagementTests {
+
+
+    @Test
+    func deleteWithoutFlightDoesNotReserve() async throws {
+        let suite = "KoeBridge.deleteWithoutFlightDoesNotReserve." + UUID().uuidString
+        let (defaults, store, transport, engine, _, management) = try makeManagement(suite: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let insertedA = await engine.upsertEntry(
+            .init(written: "A"),
+            for: key,
+            state: .readyToSync
+        )
+        #expect(insertedA)
+
+        let insertedB = await engine.upsertEntry(
+            .init(written: "B"),
+            for: key,
+            state: .readyToSync
+        )
+        #expect(insertedB)
+
+        let entryBID = try #require(store.loadEntries().first { $0.written == "B" }?.id)
+        let payloadLog = FollowUpPayloadLog()
+
+        transport.replaceHandler = { payloads in
+            await payloadLog.append(payloads)
+            return payloads
+        }
+
+        await engine.setAutomaticSyncEnabled(true)
+
+        let deleteOutcome = await management.deleteEntry(id: entryBID, for: key)
+        #expect(deleteOutcome.kind != .alreadyInFlight)
+
+        let postCallsAfterDelete = followUpPOSTCount(in: transport)
+        #expect(postCallsAfterDelete == 1)
+
+        let payloadsAfterDelete = await payloadLog.all()
+        let deletePayloads = try #require(payloadsAfterDelete.last)
+        #expect(deletePayloads.contains { $0.written == "A" })
+        #expect(!deletePayloads.contains { $0.written == "B" })
+
+        _ = await engine.syncNow(for: key, trigger: .userAction)
+
+        let postCallsAfterManualSync = followUpPOSTCount(in: transport)
+        #expect(postCallsAfterManualSync == 2)
+    }
+
+}
+
+private actor FollowUpFirstReplaceGate {
+    private var firstReplaceStarted = false
+    private var released = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func blockFirstReplace() async {
+        guard !firstReplaceStarted else {
+            return
+        }
+
+        firstReplaceStarted = true
+        let waiters = startWaiters
+        startWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+
+        guard !released else {
+            return
+        }
+
+        await withCheckedContinuation { continuation in
+            releaseWaiters.append(continuation)
+        }
+    }
+
+    func waitForFirstReplaceToStart() async {
+        guard !firstReplaceStarted else {
+            return
+        }
+
+        await withCheckedContinuation { continuation in
+            startWaiters.append(continuation)
+        }
+    }
+
+    func release() {
+        guard !released else {
+            return
+        }
+
+        released = true
+        let waiters = releaseWaiters
+        releaseWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
+}
+
+private actor FollowUpPayloadLog {
+    private var values: [[AmiVoiceDictionaryWordPayload]] = []
+
+    func append(_ payloads: [AmiVoiceDictionaryWordPayload]) {
+        values.append(payloads)
+    }
+
+    func all() -> [[AmiVoiceDictionaryWordPayload]] {
+        values
+    }
+}
+
+private enum FollowUpReplaceFailure: Error {
+    case failed
+}
+
+private func followUpPOSTCount(in transport: MockAmiVoiceDictionaryTransport) -> Int {
+    transport.calls.filter { $0.method == "POST" }.count
+}
+
+private func waitForFollowUpPOSTCount(
+    _ expectedCount: Int,
+    transport: MockAmiVoiceDictionaryTransport
+) async -> Bool {
+    for _ in 0..<5_000 {
+        if followUpPOSTCount(in: transport) >= expectedCount {
+            return true
+        }
+        try? await Task.sleep(nanoseconds: 1_000_000)
+    }
+    return followUpPOSTCount(in: transport) >= expectedCount
+}
