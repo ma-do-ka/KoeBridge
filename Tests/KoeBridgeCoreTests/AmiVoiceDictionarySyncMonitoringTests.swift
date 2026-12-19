@@ -190,6 +190,51 @@ struct AmiVoiceDictionarySyncMonitoringTests {
         #expect(store.pendingReflection(key) == nil)
     }
 
+    @Test func rejectionDoesNotQuarantineANewerOrRemovedRevision() async throws {
+        enum Change: CaseIterable, Sendable { case edit, archive, removed, reusedGeneration }
+        for change in Change.allCases {
+            let f = try makeMonitoringFixture()
+            defer { f.cleanup() }
+            try await prepareRejection(f)
+            let store = f.store
+            let key = f.key
+            let target = try #require(store.loadEntries().first { $0.written == "BadWord" })
+            f.transport.replaceHandler = { _ in
+                var rows = store.loadEntries()
+                let index = try #require(rows.firstIndex { $0.id == target.id })
+                switch change {
+                case .edit:
+                    rows[index].written = "Edited"
+                    rows[index].updateEngineState(for: key) { $0.generation &+= 1 }
+                case .archive:
+                    rows[index].updateEngineState(for: key) {
+                        $0.state = .archived
+                        $0.generation &+= 1
+                    }
+                case .removed:
+                    rows.remove(at: index)
+                case .reusedGeneration:
+                    rows[index].written = "Replacement"
+                }
+                try #require(store.saveEntries(rows))
+                throw AmiVoiceDictionaryTransportError.entryValidation(.init(field: .written, value: "BadWord"))
+            }
+            let outcome = await f.engine.syncNow(for: key)
+            #expect(outcome.kind == .validationFailed)
+            #expect(outcome.quarantinedCount == 0)
+            #expect(store.pendingReflection(key) == nil)
+            #expect(f.transport.calls.map(\.method) == ["POST"])
+            let remaining = store.loadEntries().first { $0.id == target.id }
+            switch change {
+            case .removed: #expect(remaining == nil)
+            case .archive: #expect(remaining?.engineState(for: key)?.state == .archived)
+            case .edit, .reusedGeneration:
+                #expect(remaining?.engineState(for: key)?.state == .readyToSync)
+                #expect(remaining?.engineState(for: key)?.dirty == true)
+            }
+        }
+    }
+
     @Test func lateEntryRejectionRequiresBothActiveAndPersistedTicket() async throws {
         for replacePersisted in [false, true] {
             let f = try makeMonitoringFixture()

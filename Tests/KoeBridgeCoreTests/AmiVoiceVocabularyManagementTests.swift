@@ -2,12 +2,23 @@ import Foundation
 import Testing
 @testable import KoeBridgeCore
 
+/// Indirection for the write-drop switch used mid-flight. The transport
+/// handler must not capture the UserDefaults fixture itself: on the CI
+/// toolchain the test process dies whenever a handler touches the
+/// UserDefaults instance (empirically bisected 2026-12-19, Track F).
+/// The handler flips the switch through this box instead, and the
+/// fixture's set override consults it.
+private final class VocabularyWriteDropSwitch: @unchecked Sendable {
+    var droppedKey: String?
+}
+
 private final class VocabularyWriteFixture: UserDefaults, @unchecked Sendable {
     var dropped: String?
+    var dropSwitch: VocabularyWriteDropSwitch?
     var corruptLearnedAfterEntries = false
 
     override func set(_ value: Any?, forKey defaultName: String) {
-        if defaultName == dropped { return }
+        if defaultName == dropped || defaultName == dropSwitch?.droppedKey { return }
         super.set(value, forKey: defaultName)
         if corruptLearnedAfterEntries && defaultName == AmiVoiceDictionarySyncStore.entriesKey {
             super.set("unreadable", forKey: "learnedTerms")
@@ -60,6 +71,44 @@ struct AmiVoiceVocabularyManagementTests {
                     if mode != 3 { #expect(reopened.loadEntries().count == 1) }
                 }
             }
+        }
+    }
+
+    @Test func droppedManualHoldRetainsInterruptionAcrossReopen() async throws {
+        let failures: [AmiVoiceDictionaryTransportError] = [
+            .unclassified, .malformedResponse, .limitExceeded, .invalidRequest,
+            .temporary(.cancelled), .temporary(.unexpectedStatus(302))
+        ]
+        for failure in failures {
+            let suite = "KoeBridge.HoldReadback." + UUID().uuidString
+            let defaults = try #require(VocabularyWriteFixture(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = AmiVoiceDictionarySyncStore(defaults: defaults)
+            let transport = MockAmiVoiceDictionaryTransport()
+            let key = AmiVoiceDictionaryProfileKey(engine: .e2eJapaneseGeneral, samplingRate: .rate16k)
+            let engine = AmiVoiceDictionarySyncEngine(
+                store: store, transport: transport, apiKeyProvider: { "fixture" })
+            let added = await engine.upsertEntry(.init(written: "Fixture"), for: key, state: .readyToSync)
+            try #require(added)
+            await engine.setAutomaticSyncEnabled(true)
+            let dropSwitch = VocabularyWriteDropSwitch()
+            defaults.dropSwitch = dropSwitch
+            transport.replaceHandler = { _ in
+                dropSwitch.droppedKey = AmiVoiceDictionarySyncStore.profilesKey
+                throw failure
+            }
+            #expect(await engine.syncNow(for: key).kind == .storeFailure)
+            let ticket = try #require(store.pendingReflection(key))
+            dropSwitch.droppedKey = nil
+            transport.replaceHandler = nil
+            let reopened = AmiVoiceDictionarySyncStore(defaults: defaults)
+            let next = AmiVoiceDictionarySyncEngine(
+                store: reopened, transport: transport, apiKeyProvider: { "fixture" })
+            #expect(reopened.showsInterruptedReflection(key))
+            #expect(await next.performLaunchConsistencyPass(for: key).kind == .storeFailure)
+            #expect(await next.syncNow(for: key, trigger: .retry).kind == .storeFailure)
+            #expect(reopened.pendingReflection(key) == ticket)
+            #expect(transport.calls.map(\.method) == ["POST"])
         }
     }
 
