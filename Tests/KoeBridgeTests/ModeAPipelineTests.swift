@@ -152,6 +152,8 @@ private enum Offline: Error { case synthetic }
         let take = DictationTake(preferred: .gemini, style: .verbatim, japaneseHint: false,
             vocabulary: [], shouldPaste: false, options: .init())
         take.inputDiagnostics = try sink.trace(take.id)
+        var sessions: [String] = []
+        take.recordSession = { sessions.append($0()) }
         take.captureDrainedCleanly = true
         take.stoppingAt = Date()
         var audio = RescueAudioSummary()
@@ -169,6 +171,8 @@ private enum Offline: Error { case synthetic }
         take.inputDiagnostics?.finish()
         let lines = try sink.read()
         #expect(lines.first == "stage=audio takeID=\(take.id) bytes=14 chunks=4 even=2 odd=2 gaps=3 duplicates=1 droppedChunks=0 droppedBuffers=2 conversionErrors=3 interrupted=0")
+        #expect(sessions == [
+            "gemini transmit failed; attempting Apple on-device recovery"])
     }
 
     @Test func ineligibleStreamingSealDoesNotClaimPostProcessing() async {
@@ -196,6 +200,33 @@ private enum Offline: Error { case synthetic }
         #expect(try sink.read().isEmpty)
     }
 
+    @Test func rescueFailureBeforePlaybackEmitsNoRows() async throws {
+        let sink = StageSink()
+        defer { sink.close() }
+        let take = DictationTake(preferred: .gemini, style: .verbatim, japaneseHint: false,
+            vocabulary: [], shouldPaste: false, options: .init())
+        take.inputDiagnostics = try sink.trace(take.id)
+        var sessions: [String] = []
+        take.recordSession = { sessions.append($0()) }
+        take.rescueAudio = RescueAudioSummary()
+        take.stoppingAt = Date()
+        take.captureDrainedCleanly = true
+        let packet = CapturePacket(pcm: Data(count: 2),
+            producerSequence: take.rescueAudio?.producer.next())
+        let stream = AsyncStream<CapturePacket> { $0.yield(packet); $0.finish() }
+        do {
+            _ = try await take.transcribeLive(stream, send: { _ in },
+                finish: { throw Offline.synthetic },
+                rescue: { throw Offline.synthetic })
+            Issue.record("synthetic rescue must fail before playback starts")
+        } catch Offline.synthetic {
+        }
+        take.inputDiagnostics?.finish()
+        #expect(try sink.read().isEmpty)
+        #expect(sessions == [
+            "gemini transmit failed; attempting Apple on-device recovery"])
+    }
+
 }
 
 @MainActor struct ModeAIntegrationTests {
@@ -205,7 +236,11 @@ private enum Offline: Error { case synthetic }
                      process: Bool = true) async throws -> [String] {
         let sink = StageSink()
         defer { sink.close() }
-        let controller = VoiceController(storageDirectory: sink.root)
+        var sessions: [String] = []
+        var preparation = VoiceController.PreparationEnvironment()
+        preparation.makeInputTrace = { _ in nil }
+        preparation.recordSession = { sessions.append($0()) }
+        let controller = VoiceController(preparation: preparation, storageDirectory: sink.root)
         let take = DictationTake(preferred: .gemini, style: style, japaneseHint: false,
             vocabulary: [], shouldPaste: true, options: .init(),
             snippets: [.init(trigger: "XYZ", template: "expanded")])
@@ -244,6 +279,9 @@ private enum Offline: Error { case synthetic }
         #expect(rescues == (rescue ? 1 : 0))
         #expect(requests == (processed == nil ? 0 : 1))
         #expect(inserted.map(digestFields) == [digestFields(delivered)])
+        #expect(sessions.contains {
+            $0.hasPrefix("session resolved; success=true accepted=")
+        })
         let lines = try sink.read()
         guard rescue else {
             #expect(sink.submitted == 0)

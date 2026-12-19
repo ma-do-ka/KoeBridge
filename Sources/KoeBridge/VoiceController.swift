@@ -2142,16 +2142,16 @@ import KoeBridgeEngines
                     let adoption = PostProcessingPolicy.adoption(original: original, processed: result.text)
                     output = adoption.text
                     if let reason = adoption.rejection {
-                        DiagnosticLog.record("postprocess rejected \(reason.rawValue)")
+                        take.recordSession { "postprocess rejected \(reason.rawValue)" }
                     } else {
-                        DiagnosticLog.record("postprocess applied mode=\(take.postProcessMode.rawValue)")
+                        take.recordSession { "postprocess applied mode=\(take.postProcessMode.rawValue)" }
                     }
                     if let usage = result.usage {
-                        DiagnosticLog.record("gemini postprocess usage; promptTokens=\(usage.promptTokens.map(String.init) ?? "unknown") responseTokens=\(usage.responseTokens.map(String.init) ?? "unknown") totalTokens=\(usage.totalTokens)")
+                        take.recordSession { "gemini postprocess usage; promptTokens=\(usage.promptTokens.map(String.init) ?? "unknown") responseTokens=\(usage.responseTokens.map(String.init) ?? "unknown") totalTokens=\(usage.totalTokens)" }
                     }
                 } catch {
                     guard !take.finished, !Task.isCancelled else { return }
-                    DiagnosticLog.record("postprocess failed; delivering original")
+                    take.recordSession { "postprocess failed; delivering original" }
                 }
                 take.inputDiagnostics?.sample(.postProcessed, output)
                 self.resolve(take, text: output, reason: reason, noInput: noInput, postProcessed: true)

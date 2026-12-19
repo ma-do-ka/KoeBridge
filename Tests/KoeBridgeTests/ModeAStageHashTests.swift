@@ -110,6 +110,8 @@ import KoeBridgeCore
                 let take = DictationTake(preferred: engine, style: .verbatim, japaneseHint: false,
                     vocabulary: [], shouldPaste: false, options: .init(textContextCheckEnabled: false))
                 take.inputDiagnostics = try sink.makeTrace(take.id)
+                var sessions: [String] = []
+                take.recordSession = { sessions.append($0()) }
                 take.rescueAudio = RescueAudioSummary()
                 take.stoppingAt = Date()
                 take.captureDrainedCleanly = true
@@ -132,6 +134,12 @@ import KoeBridgeCore
                     #expect(sink.lines[1].contains("stage=apple_raw") && sink.lines[1].contains(" bytes=2 "))
                 } else {
                     #expect(sink.lines.isEmpty)
+                }
+                if failure == "none" {
+                    #expect(sessions.isEmpty)
+                } else {
+                    #expect(sessions == [
+                        "\(engine.rawValue) transmit failed; attempting Apple on-device recovery"])
                 }
             }
         }
