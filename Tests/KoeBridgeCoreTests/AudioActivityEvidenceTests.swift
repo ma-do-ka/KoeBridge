@@ -201,6 +201,82 @@ struct AudioActivityEvidenceTests {
         #expect(buffer.overflowed && !buffer.opened)
         #expect(buffer.finish(proof: proof(), isDigitalSilence: false) == nil)
     }
+    @Test func detectorTimeoutBeforeOrAfterCapacityOnlyRecoversInBoundsOnce() {
+        let atLimit = Data(repeating: 1, count: SpeechAdmissionBuffer.maximumBytes)
+        let extraSample = Data([2, 0])
+        for timeoutFirst in [true, false] {
+            for overLimit in [false, true] {
+                var detector = SpeechVerification()
+                detector.started()
+                var buffer = SpeechAdmissionBuffer()
+                if timeoutFirst { detector.timeOut() }
+                #expect(buffer.append(atLimit, proof: detector) == nil)
+                #expect(!buffer.overflowed && !buffer.opened)
+                if overLimit {
+                    #expect(buffer.append(extraSample, proof: detector) == nil)
+                }
+                if !timeoutFirst { detector.timeOut() }
+
+                detector.observe(confidence: 0.95, start: 1.2, duration: 0.5)
+                detector.complete()
+                #expect(detector.state == .timedOut && !detector.allowsTranscript)
+                #expect(detector.windows == 0)
+                #expect(buffer.overflowed == overLimit)
+                #expect(!buffer.opened && buffer.openGeometry == nil)
+                if overLimit {
+                    // Even a separately confirmed late proof cannot revive discarded audio.
+                    #expect(buffer.append(extraSample, proof: proof()) == nil)
+                }
+                let recovered = buffer.finish(proof: detector, isDigitalSilence: false)
+                #expect(recovered == (overLimit ? nil : atLimit))
+                #expect(buffer.finish(proof: proof(), isDigitalSilence: false) == nil)
+                #expect(buffer.overflowed == overLimit)
+                #expect(!buffer.opened && buffer.openGeometry == nil)
+            }
+        }
+    }
+    @Test func freshBufferReleasesOnlyItsOwnTakeWhilePreviousAudioIsPending() {
+        var previous = SpeechAdmissionBuffer()
+        let stale = Data(repeating: 0xAA, count: 48_000)
+        #expect(previous.append(stale, proof: SpeechVerification()) == nil)
+
+        var fresh = SpeechAdmissionBuffer()
+        let leading = Data(repeating: 0xBB, count: 3_200)
+        let speech = Data(repeating: 0xCC, count: 16_000)
+        #expect(fresh.append(leading, proof: SpeechVerification()) == nil)
+        #expect(fresh.append(speech, proof: proof(start: 0.1)) == leading + speech)
+        #expect(fresh.finish(proof: proof(), isDigitalSilence: false) == nil)
+        #expect(!previous.opened && previous.openGeometry == nil)
+        #expect(previous.finish(proof: SpeechVerification(), isDigitalSilence: false) == stale)
+    }
+    @Test func impactThenQuietThenSpeechReleasesOneSecondBeforeFirstPositiveWindow() {
+        // Synthetic 16 kHz PCM16 and injected classifier windows.
+        let impact = (0..<800).map { Int16($0.isMultiple(of: 2) ? 26_214 : -26_214).littleEndian }
+        let burst = impact.withUnsafeBytes { Data($0) }
+        let quiet = Data(count: 18_400 * 2)
+        let tone = modulatedTone(0.018).dropFirst(3_200).map { Int16($0 * 32_767).littleEndian }
+        let speech = tone.withUnsafeBytes { Data($0) }
+        var detector = SpeechVerification()
+        detector.started()
+        var buffer = SpeechAdmissionBuffer()
+        #expect(buffer.append(burst, proof: detector) == nil)
+        #expect(buffer.append(quiet, proof: detector) == nil)
+        #expect(!buffer.opened && buffer.openGeometry == nil)
+
+        detector.observe(confidence: 0.7, start: 1.2, duration: 0.5)
+        let firstWindow = speech.prefix(16_000)
+        #expect(buffer.append(firstWindow, proof: detector) == nil)
+        detector.observe(confidence: 0.95, start: 1.45, duration: 0.5)
+        let released = buffer.append(Data(speech.dropFirst(16_000)), proof: detector)
+        // (1.2 - 1.0) * 32_000 is just below 6_400; align down to a whole sample.
+        let offset = 6_398
+        let input = burst + quiet + speech
+        #expect(buffer.openGeometry?.firstSpeechStart == 1.2)
+        #expect(buffer.openGeometry?.releasedFrom == Double(offset) / 32_000)
+        #expect(buffer.openGeometry?.bufferedDuration == 2.0)
+        #expect(released == input.subdata(in: offset..<input.count))
+        #expect(buffer.finish(proof: detector, isDigitalSilence: false) == nil)
+    }
 }
 
 #if os(macOS)
