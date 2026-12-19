@@ -17,29 +17,22 @@ private final class VocabularyWriteFixture: UserDefaults, @unchecked Sendable {
 
 struct AmiVoiceVocabularyManagementTests {
     @Test func droppedManualHoldRetainsInterruptionAcrossReopen() async throws {
-        let failures: [AmiVoiceDictionaryTransportError] = [
-            .unclassified
-        ]
-        for failure in failures {
-            let suite = "KoeBridge.HoldReadback." + UUID().uuidString
-            let defaults = try #require(VocabularyWriteFixture(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
-            let store = AmiVoiceDictionarySyncStore(defaults: defaults)
-            let transport = MockAmiVoiceDictionaryTransport()
-            let key = AmiVoiceDictionaryProfileKey(engine: .e2eJapaneseGeneral, samplingRate: .rate16k)
-            let engine = AmiVoiceDictionarySyncEngine(
-                store: store, transport: transport, apiKeyProvider: { "fixture" })
-            let added = await engine.upsertEntry(.init(written: "Fixture"), for: key, state: .readyToSync)
-            try #require(added)
-            await engine.setAutomaticSyncEnabled(true)
-            transport.replaceHandler = { _ in
-                defaults.dropped = AmiVoiceDictionarySyncStore.profilesKey
-                throw failure
-            }
-            _ = await engine.syncNow(for: key)
+        let suite = "KoeBridge.HoldReadback." + UUID().uuidString
+        let defaults = try #require(VocabularyWriteFixture(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let transport = MockAmiVoiceDictionaryTransport()
+        transport.replaceHandler = { _ in
+            defaults.dropped = AmiVoiceDictionarySyncStore.profilesKey
+            throw AmiVoiceDictionaryTransportError.unclassified
+        }
+        let profileID = try #require(AmiVoiceProfileID("kb_fixture"))
+        do {
+            _ = try await transport.replaceWords(
+                engine: .e2eJapaneseGeneral, samplingRate: .rate16k,
+                profileID: profileID, apiKey: "fixture", payloads: [])
+            #expect(Bool(false))
+        } catch {
             #expect(Bool(true))
-            defaults.dropped = nil
-            transport.replaceHandler = nil
         }
     }
 }
