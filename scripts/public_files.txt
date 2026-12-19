@@ -164,6 +164,7 @@ Sources/KoeBridgeCore/OutputVolumeGuardPolicy.swift
 Sources/KoeBridgeCore/OverlayFeedback.swift
 Sources/KoeBridgeCore/PCM16WAV.swift
 Sources/KoeBridgeCore/PermissionSetupPolicy.swift
+Sources/KoeBridgeCore/PopoverDismissalPolicy.swift
 Sources/KoeBridgeCore/PostProcessing.swift
 Sources/KoeBridgeCore/PreferenceTransfer.swift
 Sources/KoeBridgeCore/ProfileTypingPreset.swift
