@@ -904,7 +904,7 @@ public actor AmiVoiceDictionarySyncEngine {
                     }
                     if case .entryValidation = known {
                         // A definite rejection needs local isolation even after opt-out.
-                        guard store.resolveReflection(key, ownedBy: ticket, confirmedEntryRejection: true) else {
+                        guard store.ownsReflection(key, token: ticket) else {
                             return .init(kind: .storeFailure, profileKey: key, timestamp: now())
                         }
                         throw known
@@ -1031,13 +1031,17 @@ public actor AmiVoiceDictionarySyncEngine {
                     isolationIDs = []
                     isolationDetail = nil
                 }
-                if attemptsRemain, !isolationIDs.isEmpty {
+                // The last unattributed attempt still isolates one candidate, but
+                // only against the revision actually sent. Never retry a stale set.
+                let targets: Set<UUID> = attemptsRemain || unattributedCandidate != nil ? isolationIDs : []
+                guard let count = store.quarantineSentRows(
+                    targets, sent: preparation.pairs, detail: isolationDetail, for: key, ownedBy: ticket
+                ), store.resolveReflection(key, ownedBy: ticket, confirmedEntryRejection: true) else {
+                    return .init(kind: .storeFailure, profileKey: key, timestamp: now())
+                }
+                totalServerQuarantined += count
+                if attemptsRemain, count > 0, count == isolationIDs.count {
                     validationAttempts += 1
-                    totalServerQuarantined += isolationIDs.count
-                    guard quarantineEntries(isolationIDs, detail: isolationDetail, key: key) else {
-                        recordStoreFailure(profile: profile, key: key)
-                        return AmiVoiceDictionarySyncOutcome(kind: .storeFailure, profileKey: key, timestamp: now())
-                    }
                     notifyStatus(key)
                     guard store.automaticSyncEnabled else {
                         recordFailedSyncSnapshotIfAttempted(for: key, trigger: trigger, attemptedPairs: lastAttemptedPairs, rollbackSourceSnapshotID: rollbackSourceSnapshotID)
@@ -1046,15 +1050,6 @@ public actor AmiVoiceDictionarySyncEngine {
                     // Recovery authorized exactly one POST. Its generation was
                     // consumed; a later sync starts fresh with the reduced set.
                     if recovery == nil { continue }
-                }
-                // The attempt budget is spent with the set still failing. For an
-                // unattributed rejection, quarantine one more candidate (bookkeeping
-                // only, no retry) so the next sync posts a strictly smaller set than
-                // any set that has already failed.
-                if !attemptsRemain, let unattributedCandidate {
-                    totalServerQuarantined += 1
-                    _ = quarantineEntries([unattributedCandidate], detail: Self.unattributedIsolationDetail, key: key)
-                    notifyStatus(key)
                 }
                 recordFailedSyncSnapshotIfAttempted(for: key, trigger: trigger, attemptedPairs: lastAttemptedPairs, rollbackSourceSnapshotID: rollbackSourceSnapshotID)
                 return validationFailureOutcome(
@@ -1255,27 +1250,6 @@ public actor AmiVoiceDictionarySyncEngine {
                 stateAtSend: engineState.state
             )
         }
-    }
-
-    @discardableResult
-    private func quarantineEntries(
-        _ ids: Set<UUID>,
-        detail: String?,
-        key: AmiVoiceDictionaryProfileKey
-    ) -> Bool {
-        guard !ids.isEmpty else { return true }
-        var rows = store.loadEntries()
-        for index in rows.indices where ids.contains(rows[index].id) {
-            rows[index].updateEngineState(for: key) { engineState in
-                engineState.state = .syncFailed
-                engineState.dirty = true
-                engineState.failureCount += 1
-                engineState.lastErrorClass = .validation
-                engineState.lastErrorDetail = detail
-                engineState.generation &+= 1
-            }
-        }
-        return store.saveEntries(rows)
     }
 
     private func quarantinedRowCount(
