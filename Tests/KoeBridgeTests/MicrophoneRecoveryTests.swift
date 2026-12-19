@@ -2,6 +2,7 @@
 import AVFoundation
 import AudioToolbox
 import Foundation
+import Synchronization
 import Testing
 @testable import KoeBridge
 import KoeBridgeCore
