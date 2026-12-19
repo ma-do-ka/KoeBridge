@@ -2330,6 +2330,131 @@ import KoeBridgeCore
             #expect(sets == 0)
         }
     }
+
+    /// Recovery path, unavailable target: a Chromium tree whose AX API is not
+    /// yet enabled answers .apiDisabled on every focused-element read. The
+    /// recovery wake sets both opt-ins once, the replayed pass resolves, and
+    /// the delivery completes.
+    @Test func recoveryWakeOnAPIDisabledTreeResolvesAndDelivers() async {
+        let f = Fixture()
+        f.bundle = "com.google.Chrome"
+        f.recover()
+        var asleep = true
+        var sets: [String] = []
+        var t = f.transport()
+        let attribute = t.ax.attribute
+        t.ax.attribute = { element, name in
+            if asleep, (name as String) == kAXFocusedUIElementAttribute {
+                return Read(value: nil, status: .apiDisabled)
+            }
+            return attribute(element, name)
+        }
+        t.ax.setAttribute = { _, name, _ in
+            sets.append(name as String)
+            asleep = false
+            return .success
+        }
+        t.capture = { _, _ in
+            f.captures += 1
+            return .unavailable(.focusedTextElementUnavailable, pid: f.pid, focused: nil, ownerStatus: nil)
+        }
+        let report = await TextInsertion.deliver("x", to: nil, transport: t) { f.allowed }
+        #expect(report.outcome == .inserted && f.posts == 1 && f.slots == [0.030])
+        #expect(sets == ["AXManualAccessibility", "AXEnhancedUserInterface"])
+    }
+
+    /// The same apiDisabled signature with no rescue: the recovery wake is
+    /// attempted once per observation and the result stays fail-closed.
+    @Test func recoveryWakeAttemptedOnAPIDisabledTreeStaysBlocked() async {
+        let f = Fixture()
+        f.bundle = "com.google.Chrome"
+        f.recover()
+        var sets: [String] = []
+        var t = f.transport()
+        let attribute = t.ax.attribute
+        t.ax.attribute = { element, name in
+            if (name as String) == kAXFocusedUIElementAttribute {
+                return Read(value: nil, status: .apiDisabled)
+            }
+            return attribute(element, name)
+        }
+        t.ax.setAttribute = { _, name, _ in
+            sets.append(name as String)
+            return .success
+        }
+        t.capture = { _, _ in
+            f.captures += 1
+            return .unavailable(.focusedTextElementUnavailable, pid: f.pid, focused: nil, ownerStatus: nil)
+        }
+        let report = await TextInsertion.deliver("x", to: nil, transport: t) { f.allowed }
+        #expect(report.outcome == .focusChanged && report.reason == "target_unavailable_at_delivery")
+        #expect(f.posts == 0 && f.slots == [0.030, 0.060])
+        #expect(sets == ["AXManualAccessibility", "AXEnhancedUserInterface",
+                        "AXManualAccessibility", "AXEnhancedUserInterface"])
+    }
+
+    /// A timeout or hard error on a recovery focused-element read is not the
+    /// lazy-tree signature; the wake opt-ins must never be written.
+    @Test func recoveryNonLazyFocusedFailuresNeverTriggerWake() async {
+        for failure in [AXError.cannotComplete, AXError.failure] {
+            let f = Fixture()
+            f.bundle = "com.google.Chrome"
+            f.recover()
+            var sets: [String] = []
+            var t = f.transport()
+            let attribute = t.ax.attribute
+            t.ax.attribute = { element, name in
+                if (name as String) == kAXFocusedUIElementAttribute {
+                    return Read(value: nil, status: failure)
+                }
+                return attribute(element, name)
+            }
+            t.ax.setAttribute = { _, name, _ in
+                sets.append(name as String)
+                return .success
+            }
+            t.capture = { _, _ in
+                f.captures += 1
+                return .unavailable(.focusedTextElementUnavailable, pid: f.pid, focused: nil, ownerStatus: nil)
+            }
+            _ = await TextInsertion.deliver("x", to: nil, transport: t) { f.allowed }
+            #expect(f.posts == 0 && sets.isEmpty)
+        }
+    }
+
+    /// A pass mixing the lazy signature (app root .apiDisabled) with a hard
+    /// failure (system root .cannotComplete) is not a lazy tree: no wake.
+    /// Focused reads are counted; odd reads answer .apiDisabled and even
+    /// reads .cannotComplete, so every pass sees both signatures.
+    @Test func recoveryMixedLazyAndHardFailureNeverTriggersWake() async {
+        let f = Fixture()
+        f.bundle = "com.google.Chrome"
+        f.recover()
+        var focusedReads = 0
+        var sets: [String] = []
+        var t = f.transport()
+        let attribute = t.ax.attribute
+        t.ax.attribute = { element, name in
+            if (name as String) == kAXFocusedUIElementAttribute {
+                focusedReads += 1
+                if focusedReads % 2 == 1 {
+                    return Read(value: nil, status: .apiDisabled)
+                }
+                return Read(value: nil, status: .cannotComplete)
+            }
+            return attribute(element, name)
+        }
+        t.ax.setAttribute = { _, name, _ in
+            sets.append(name as String)
+            return .success
+        }
+        t.capture = { _, _ in
+            f.captures += 1
+            return .unavailable(.focusedTextElementUnavailable, pid: f.pid, focused: nil, ownerStatus: nil)
+        }
+        _ = await TextInsertion.deliver("x", to: nil, transport: t) { f.allowed }
+        #expect(f.posts == 0 && sets.isEmpty)
+    }
 }
 
 // Isolate single-delivery transport fixtures from each other while exercising the production gate.
