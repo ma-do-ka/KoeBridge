@@ -11,8 +11,8 @@ import KoeBridgeCore
     /// Real CF identities and CF ranges, with an in-memory AX tree and no CGEvent posting.
     @MainActor fileprivate final class Fixture {
         let pid: pid_t = 12345
-        let field = AXUIElementCreateApplication(12345)
-        let window = AXUIElementCreateApplication(12346)
+        let field: AXUIElement
+        let window: AXUIElement
         let other = AXUIElementCreateApplication(12347)
         var now = 0.0
         var slots: [Double] = []
@@ -47,7 +47,10 @@ import KoeBridgeCore
         var onCheck: ((InputDiagnosticEvent.Stage) -> Void)?
         var captureNatureFromRegistry: (@MainActor (Set<String>?) -> InsertionReceiptPolicy.FieldNature)?
 
-        init() {
+        init(field: AXUIElement = AXUIElementCreateApplication(12345),
+             window: AXUIElement = AXUIElementCreateApplication(12346)) {
+            self.field = field
+            self.window = window
             currentWindow = window
             currentField = field
             elementWindow = window
@@ -1532,15 +1535,16 @@ import KoeBridgeCore
     /// Both selection producers call the same post-generation entry. Each request
     /// has its own take/selection identity, capture counter, and event receiver.
     @MainActor private final class Sender {
-        let f = Fixture()
+        let f: Fixture
         let take = DictationTake(preferred: .local, style: .verbatim, japaneseHint: false,
                                  vocabulary: [], shouldPaste: true, options: .init())
         let start: InsertionTarget
         let ticket: UUID
         var observed = InsertionReceiptPolicy.Snapshot(text: "ab", selection: .init(location: 0, length: 1))
 
-        init(ticket: UUID) {
+        init(ticket: UUID, fixture: Fixture = Fixture()) {
             self.ticket = ticket
+            f = fixture
             f.recover()
             f.before = observed
             f.initialSnapshot = observed
@@ -1833,6 +1837,48 @@ import KoeBridgeCore
                 #expect(sender.f.posts == (producer == .history ? 0 : 1))
             }
         }
+    }
+
+    @Test func missingReceiptObservationsBlockOnlyTheSamePendingField() async throws {
+        let first = Sender(ticket: UUID())
+        let same = Sender(ticket: UUID(), fixture: Fixture(field: first.f.field, window: first.f.window))
+        let sibling = Sender(ticket: UUID(), fixture: Fixture(field: first.f.other, window: first.f.window))
+        let gate = TextInsertion.PostingGate { report, sourceID in
+            guard sourceID == first.take.id else { return }
+            for pending in [same.take, sibling.take] {
+                VoiceController.reconcileDelivery(report, sourceTakeID: sourceID, into: pending)
+            }
+        }
+        var transport = first.transport()
+        var missingReads = 0
+        transport.receiptSnapshot = { _, _, _ in
+            missingReads += 1
+            return nil
+        }
+        let report = await gate.post(.dictation("A"), from: first.source(.take), transport: transport) { true }
+        #expect(report.exactBaselineAvailable && missingReads > 0)
+        #expect(report.outcome == .inserted && report.reason == "posted_receipt_timeout")
+        #expect(report.eventsPosted && first.f.posts == 1 && report.receipt == nil)
+        #expect(report.settledUnconfirmedPredecessor == nil)
+        let prior = try #require(report.unverifiedTarget)
+        #expect(prior.hasHardPredecessorBlock && prior.sameField(as: same.start))
+        #expect(same.take.target?.hasHardPredecessorBlock == true)
+        #expect(sibling.take.target?.isBlocked == false)
+        for pending in [same.take, sibling.take] {
+            #expect(pending.unverifiedInputTargets.count == 1)
+            #expect(pending.unverifiedInputTargets.first?.instanceID == prior.instanceID)
+            #expect(pending.unverifiedInputTargets.first?.hasHardPredecessorBlock == true)
+        }
+
+        let blocked = await gate.post(.dictation("B"), from: same.source(.take), transport: same.transport()) { true }
+        #expect(blocked.target?.sameField(as: prior) == true && same.f.captures == 1)
+        #expect(blocked.outcome == .focusChanged && blocked.reason == "prior_input_unverified")
+        #expect(!blocked.eventsPosted && same.f.posts == 0)
+
+        let control = await gate.post(.dictation("C"), from: sibling.source(.take),
+                                      transport: sibling.transport()) { true }
+        #expect(control.target?.sameField(as: sibling.start) == true && !prior.sameElement(as: sibling.start))
+        #expect(control.outcome == .verifiedInserted && sibling.f.posts == 1)
     }
 
     @Test func predecessorIsReconciledUnderOwnershipAfterFinalize() async throws {
