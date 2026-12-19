@@ -2,7 +2,6 @@
 import AVFoundation
 import AudioToolbox
 import Foundation
-import Synchronization
 import Testing
 @testable import KoeBridge
 import KoeBridgeCore
@@ -205,13 +204,13 @@ struct MicrophoneRecoveryTests {
         let rig = Rig(.none)
         let lifetime = rig.lifetime
         let lease = try #require(lifetime.acquire())
-        let cancelled = Atomic(false)
+        let cancelled = CleanupCancellationFlag()
         let probe = MicrophoneCapture.CleanupObservation(
             lifetime: lifetime,
             lease: lease,
             node: rig.devices[0].node,
             capture: UUID(),
-            cancelled: cancelled
+            cancellationFlag: cancelled
         )
 
         #expect(lifetime.beginCleanup(lease))
@@ -219,7 +218,7 @@ struct MicrophoneRecoveryTests {
 
         // Models cancellation arriving while failed-start teardown is awaiting
         // lifecycleQueue completion, before the catch path can schedule polling.
-        cancelled.store(true, ordering: .releasing)
+        cancelled.cancel()
         #expect(probe.sample(now: { probe.began }) == nil)
     }
 
@@ -227,14 +226,14 @@ struct MicrophoneRecoveryTests {
         let rig = Rig(.none)
         let lifetime = rig.lifetime
         let lease = try #require(lifetime.acquire())
-        let cancelled = Atomic(false)
+        let cancelled = CleanupCancellationFlag()
         let id = UUID()
         let probe = MicrophoneCapture.CleanupObservation(
             lifetime: lifetime,
             lease: lease,
             node: rig.devices[0].node,
             capture: id,
-            cancelled: cancelled
+            cancellationFlag: cancelled
         )
 
         #expect(lifetime.beginCleanup(lease))
@@ -247,7 +246,7 @@ struct MicrophoneRecoveryTests {
 
         // Models cancellation after the first scheduled poll, while the
         // asynchronous chain is waiting for its next retry interval.
-        cancelled.store(true, ordering: .releasing)
+        cancelled.cancel()
         #expect(probe.sample(now: { probe.began + 0.5 }) == nil)
         #expect(probe.sample(now: { probe.began + 1.0 }) == nil)
     }
