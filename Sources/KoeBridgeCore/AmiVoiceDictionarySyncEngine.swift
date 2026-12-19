@@ -915,7 +915,7 @@ public actor AmiVoiceDictionarySyncEngine {
                         guard store.automaticSyncEnabled, store.ownsReflection(key, token: ticket) else {
                             return .init(kind: .storeFailure, profileKey: key, timestamp: now())
                         }
-                        recordFailedSyncSnapshotIfAttempted(for: key, trigger: trigger, attemptedPairs: lastAttemptedPairs, rollbackSourceSnapshotID: rollbackSourceSnapshotID)
+                        // DIAG-SRC-A: recordFailedSyncSnapshotIfAttempted removed here
                         let outcome = hold(issue, profile: profile, key: key)
                         guard outcome.kind == .temporaryFailure,
                               store.resolveReflection(key, ownedBy: ticket, requiringManualHold: issue) else {
