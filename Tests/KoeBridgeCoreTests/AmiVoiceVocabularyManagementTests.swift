@@ -15,14 +15,19 @@ private final class VocabularyWriteFixture: UserDefaults, @unchecked Sendable {
     }
 }
 
+private final class DiagBox: @unchecked Sendable {
+    var value = 0
+}
+
 struct AmiVoiceVocabularyManagementTests {
     @Test func droppedManualHoldRetainsInterruptionAcrossReopen() async throws {
         let suite = "KoeBridge.HoldReadback." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let transport = MockAmiVoiceDictionaryTransport()
+        let box = DiagBox()
         transport.replaceHandler = { _ in
-            _ = defaults.synchronize()
+            box.value = 42
             throw AmiVoiceDictionaryTransportError.unclassified
         }
         let profileID = try #require(AmiVoiceProfileID("kb_fixture"))
@@ -34,5 +39,6 @@ struct AmiVoiceVocabularyManagementTests {
         } catch {
             #expect(Bool(true))
         }
+        #expect(box.value == 42)
     }
 }
