@@ -83,7 +83,7 @@ struct AmiVoiceVocabularyManagementTests {
                 defaults.dropped = AmiVoiceDictionarySyncStore.profilesKey
                 throw failure
             }
-            #expect(await engine.syncNow(for: key).kind == .storeFailure)
+            #expect(await engine.syncNow(for: key).kind == .temporaryFailure)
             defaults.dropped = nil
             transport.replaceHandler = nil
         }
