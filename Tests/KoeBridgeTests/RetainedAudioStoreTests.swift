@@ -530,5 +530,50 @@ import KoeBridgeCore
         store.sweep(history: &history)
         #expect(history.entries.first?.audioAsset == nil) // corrupt metadata cannot overflow +44
     }
+
+    @Test func existingWiderDirectoryIsTightenedOnWrite() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("audio")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+        var history = TranscriptHistoryStore(fileURL: root.appendingPathComponent("history.json"))
+        let store = RetainedAudioStore(directory: directory)
+        history.remember("text", isPartial: false, delivery: .reviewRequired, engine: "test")
+        let record = try #require(history.entries.first)
+        let pcm = Data([1, 0])
+        store.write(pcm: pcm, record: record, history: &history)
+        let file = directory.appendingPathComponent(record.id.uuidString + ".wav")
+        #expect(history.entries.first?.audioAsset?.relativeFileName == file.lastPathComponent)
+        #expect(try Data(contentsOf: file) == PCM16WAV.encode(pcm))
+        let dirAttributes = try FileManager.default.attributesOfItem(atPath: directory.path)
+        #expect((dirAttributes[.posixPermissions] as? NSNumber)?.intValue == 0o700)
+        let fileAttributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect((fileAttributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        #expect(store.countsKnown && store.fileCount == 1 && store.bytesUsed == pcm.count + 44)
+    }
+
+    @Test func chmodRefusingDirectoryKeepsSweepAndReadWorking() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("audio")
+        var history = TranscriptHistoryStore(fileURL: root.appendingPathComponent("history.json"))
+        let writer = RetainedAudioStore(directory: directory)
+        history.remember("text", isPartial: false, delivery: .reviewRequired, engine: "test")
+        let record = try #require(history.entries.first)
+        let pcm = Data([1, 0])
+        writer.write(pcm: pcm, record: record, history: &history)
+        let asset = try #require(history.entries.first?.audioAsset)
+        let immutable = chflags(directory.path, UInt32(UF_IMMUTABLE)) == 0
+        defer { _ = chflags(directory.path, 0) }
+        try #require(immutable)
+        let store = RetainedAudioStore(directory: directory)
+        let retryable = store.sweep(history: &history)
+        #expect(retryable.isEmpty)
+        #expect(store.countsKnown && store.fileCount == 1 && store.bytesUsed == pcm.count + 44)
+        #expect(history.entries.first?.audioAsset == asset)
+        #expect(try store.read(record.id, history: &history) == pcm)
+        #expect(history.entries.first?.audioAsset == asset)
+    }
 }
 #endif
