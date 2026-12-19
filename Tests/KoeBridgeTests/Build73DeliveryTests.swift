@@ -2095,6 +2095,29 @@ import KoeBridgeCore
         }
     }
 
+    @Test(arguments: [false, true])
+    func ownerLossAfterRecaptureRequiresRecoveryOnRecheck(recovers: Bool) async {
+        let f = Fixture()
+        f.recover()
+        var attempts = 0
+        let t = rootTransport(f) { reads, stage, _ in
+            guard stage == .posting else { return }
+            #expect(f.posts == 0)
+            attempts += 1
+            if attempts == 1 || !recovers {
+                reads.owner = { _, _, _ in (0, .failure) }
+            }
+        }
+        let report = await TextInsertion.deliver("x", to: nil, transport: t)
+        #expect(f.captures == 1 && attempts == 2 && f.slots == [0.025])
+        if recovers {
+            #expect(report.outcome == .inserted && report.eventsPosted && f.posts == 1)
+        } else {
+            #expect(report.outcome == .focusChanged && report.reason == "focused_element_unavailable_on_recheck")
+            #expect(!report.eventsPosted && report.receipt == nil && f.posts == 0)
+        }
+    }
+
     @Test func resolutionOwnerMismatchCannotRecoverButMissingAndFailedReadsCan() async {
         enum Shape: CaseIterable { case foreignOwner, absent, failedGetPid, readError }
         let checkpoints: [(Stage, Int)] = [(.preflight, 0), (.posting, 1), (.posting, 2)]
