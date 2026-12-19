@@ -754,6 +754,12 @@ struct AmiVoiceVocabularyManagementTests {
 }
 
 extension AmiVoiceVocabularyManagementTests {
+    // NOTE (fixture validity): this suite's profile key is the hybrid engine,
+    // whose payload validation requires a kana `spoken` reading for every
+    // entry. Entries without one are quarantined during snapshot preparation
+    // and the sync returns without ever reaching the transport, so the words
+    // below are real hybrid-valid pairs (written + kana reading).
+
     @Test
     func deleteDuringInFlightReservesFollowUp() async throws {
         let suite = "KoeBridge.deleteDuringInFlightReservesFollowUp." + UUID().uuidString
@@ -761,20 +767,20 @@ extension AmiVoiceVocabularyManagementTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let insertedA = await engine.upsertEntry(
-            .init(written: "A"),
+            .init(written: "青森", spoken: "あおもり"),
             for: key,
             state: .readyToSync
         )
         #expect(insertedA)
 
         let insertedB = await engine.upsertEntry(
-            .init(written: "B"),
+            .init(written: "函館", spoken: "はこだて"),
             for: key,
             state: .readyToSync
         )
         #expect(insertedB)
 
-        let entryBID = try #require(store.loadEntries().first { $0.written == "B" }?.id)
+        let entryBID = try #require(store.loadEntries().first { $0.written == "函館" }?.id)
         let gate = FollowUpFirstReplaceGate()
         let payloadLog = FollowUpPayloadLog()
 
@@ -790,7 +796,8 @@ extension AmiVoiceVocabularyManagementTests {
             await engine.syncNow(for: key, trigger: .userAction)
         }
 
-        await gate.waitForFirstReplaceToStart()
+        let started = await waitForFollowUpPOSTCount(1, transport: transport)
+        #expect(started)
 
         let deleteOutcome = await management.deleteEntry(id: entryBID, for: key)
         #expect(deleteOutcome.kind == .alreadyInFlight)
@@ -800,15 +807,26 @@ extension AmiVoiceVocabularyManagementTests {
         let reachedFollowUp = await waitForFollowUpPOSTCount(2, transport: transport)
         #expect(reachedFollowUp)
 
-        _ = await initialSync.value
+        var drained = false
+        for _ in 0..<1_000 {
+            if await !engine.isSyncInFlight(for: key) {
+                drained = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(drained)
+        if drained {
+            _ = await initialSync.value
+        }
 
         let postCalls = followUpPOSTCount(in: transport)
         #expect(postCalls == 2)
 
         let payloads = await payloadLog.all()
         let followUpPayloads = try #require(payloads.dropFirst().first)
-        #expect(followUpPayloads.contains { $0.written == "A" })
-        #expect(!followUpPayloads.contains { $0.written == "B" })
+        #expect(followUpPayloads.contains { $0.written == "青森" })
+        #expect(!followUpPayloads.contains { $0.written == "函館" })
     }
 
     @Test
@@ -818,28 +836,28 @@ extension AmiVoiceVocabularyManagementTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let insertedA = await engine.upsertEntry(
-            .init(written: "A"),
+            .init(written: "青森", spoken: "あおもり"),
             for: key,
             state: .readyToSync
         )
         #expect(insertedA)
 
         let insertedB = await engine.upsertEntry(
-            .init(written: "B"),
+            .init(written: "函館", spoken: "はこだて"),
             for: key,
             state: .readyToSync
         )
         #expect(insertedB)
 
         let insertedC = await engine.upsertEntry(
-            .init(written: "C"),
+            .init(written: "盛岡", spoken: "もりおか"),
             for: key,
             state: .readyToSync
         )
         #expect(insertedC)
 
-        let entryBID = try #require(store.loadEntries().first { $0.written == "B" }?.id)
-        let entryCID = try #require(store.loadEntries().first { $0.written == "C" }?.id)
+        let entryBID = try #require(store.loadEntries().first { $0.written == "函館" }?.id)
+        let entryCID = try #require(store.loadEntries().first { $0.written == "盛岡" }?.id)
         let gate = FollowUpFirstReplaceGate()
         let payloadLog = FollowUpPayloadLog()
 
@@ -855,7 +873,8 @@ extension AmiVoiceVocabularyManagementTests {
             await engine.syncNow(for: key, trigger: .userAction)
         }
 
-        await gate.waitForFirstReplaceToStart()
+        let started = await waitForFollowUpPOSTCount(1, transport: transport)
+        #expect(started)
 
         let deleteBOutcome = await management.deleteEntry(id: entryBID, for: key)
         #expect(deleteBOutcome.kind == .alreadyInFlight)
@@ -868,7 +887,18 @@ extension AmiVoiceVocabularyManagementTests {
         let reachedFollowUp = await waitForFollowUpPOSTCount(2, transport: transport)
         #expect(reachedFollowUp)
 
-        _ = await initialSync.value
+        var drained = false
+        for _ in 0..<1_000 {
+            if await !engine.isSyncInFlight(for: key) {
+                drained = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(drained)
+        if drained {
+            _ = await initialSync.value
+        }
 
         let postCalls = followUpPOSTCount(in: transport)
         #expect(postCalls == 2)
@@ -876,9 +906,9 @@ extension AmiVoiceVocabularyManagementTests {
         let payloads = await payloadLog.all()
         let followUpPayloads = try #require(payloads.dropFirst().first)
         #expect(followUpPayloads.count == 1)
-        #expect(followUpPayloads.contains { $0.written == "A" })
-        #expect(!followUpPayloads.contains { $0.written == "B" })
-        #expect(!followUpPayloads.contains { $0.written == "C" })
+        #expect(followUpPayloads.contains { $0.written == "青森" })
+        #expect(!followUpPayloads.contains { $0.written == "函館" })
+        #expect(!followUpPayloads.contains { $0.written == "盛岡" })
     }
 
     @Test
@@ -888,20 +918,20 @@ extension AmiVoiceVocabularyManagementTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let insertedA = await engine.upsertEntry(
-            .init(written: "A"),
+            .init(written: "青森", spoken: "あおもり"),
             for: key,
             state: .readyToSync
         )
         #expect(insertedA)
 
         let insertedB = await engine.upsertEntry(
-            .init(written: "B"),
+            .init(written: "函館", spoken: "はこだて"),
             for: key,
             state: .readyToSync
         )
         #expect(insertedB)
 
-        let entryBID = try #require(store.loadEntries().first { $0.written == "B" }?.id)
+        let entryBID = try #require(store.loadEntries().first { $0.written == "函館" }?.id)
         let payloadLog = FollowUpPayloadLog()
 
         transport.replaceHandler = { payloads in
@@ -919,8 +949,8 @@ extension AmiVoiceVocabularyManagementTests {
 
         let payloadsAfterDelete = await payloadLog.all()
         let deletePayloads = try #require(payloadsAfterDelete.last)
-        #expect(deletePayloads.contains { $0.written == "A" })
-        #expect(!deletePayloads.contains { $0.written == "B" })
+        #expect(deletePayloads.contains { $0.written == "青森" })
+        #expect(!deletePayloads.contains { $0.written == "函館" })
 
         _ = await engine.syncNow(for: key, trigger: .userAction)
 
@@ -935,20 +965,20 @@ extension AmiVoiceVocabularyManagementTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let insertedA = await engine.upsertEntry(
-            .init(written: "A"),
+            .init(written: "青森", spoken: "あおもり"),
             for: key,
             state: .readyToSync
         )
         #expect(insertedA)
 
         let insertedB = await engine.upsertEntry(
-            .init(written: "B"),
+            .init(written: "函館", spoken: "はこだて"),
             for: key,
             state: .readyToSync
         )
         #expect(insertedB)
 
-        let entryBID = try #require(store.loadEntries().first { $0.written == "B" }?.id)
+        let entryBID = try #require(store.loadEntries().first { $0.written == "函館" }?.id)
         let gate = FollowUpFirstReplaceGate()
 
         transport.replaceHandler = { _ in
@@ -962,7 +992,8 @@ extension AmiVoiceVocabularyManagementTests {
             await engine.syncNow(for: key, trigger: .userAction)
         }
 
-        await gate.waitForFirstReplaceToStart()
+        let started = await waitForFollowUpPOSTCount(1, transport: transport)
+        #expect(started)
 
         let deleteOutcome = await management.deleteEntry(id: entryBID, for: key)
         #expect(deleteOutcome.kind == .alreadyInFlight)
@@ -976,12 +1007,24 @@ extension AmiVoiceVocabularyManagementTests {
             await Task.yield()
         }
 
-        _ = await initialSync.value
+        var drained = false
+        for _ in 0..<1_000 {
+            if await !engine.isSyncInFlight(for: key) {
+                drained = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(drained)
+        if drained {
+            _ = await initialSync.value
+        }
 
         let postCallsAfterQuiescence = followUpPOSTCount(in: transport)
         #expect(postCallsAfterQuiescence == 2)
     }
 }
+
 
 private actor FollowUpFirstReplaceGate {
     private var firstReplaceStarted = false
