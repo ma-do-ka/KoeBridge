@@ -1542,7 +1542,11 @@ import KoeBridgeCore
         let ticket: UUID
         var observed = InsertionReceiptPolicy.Snapshot(text: "ab", selection: .init(location: 0, length: 1))
 
-        init(ticket: UUID, fixture: Fixture = Fixture()) {
+        convenience init(ticket: UUID) {
+            self.init(ticket: ticket, fixture: Fixture())
+        }
+
+        init(ticket: UUID, fixture: Fixture) {
             self.ticket = ticket
             f = fixture
             f.recover()
