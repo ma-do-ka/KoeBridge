@@ -4,6 +4,7 @@
 """
 
 import argparse
+import datetime
 import json
 import math
 import struct
@@ -162,6 +163,56 @@ def build_conditions(clean, interference):
     raise ValueError("invalid_input")
 
 
+def order_take_paths(take_paths):
+    metadata_paths = [path.with_suffix(".json") for path in take_paths]
+    has_metadata = [path.is_file() for path in metadata_paths]
+    if not any(has_metadata):
+        return take_paths
+    if not all(has_metadata):
+        raise ValueError("invalid_input")
+
+    ordered = []
+    for take_path, metadata_path in zip(take_paths, metadata_paths):
+        take_id = take_path.name[len("take-"):-len(".wav")]
+        try:
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            raise ValueError("invalid_input") from None
+
+        if not isinstance(metadata, dict):
+            raise ValueError("invalid_input")
+        if "take_id" in metadata and metadata["take_id"] != take_id:
+            raise ValueError("invalid_input")
+        if not isinstance(metadata.get("exported_at"), str):
+            raise ValueError("invalid_input")
+
+        exported_at = metadata["exported_at"]
+        if exported_at.endswith("Z"):
+            exported_at = exported_at[:-1] + "+00:00"
+        try:
+            timestamp = datetime.datetime.fromisoformat(exported_at)
+        except ValueError:
+            raise ValueError("invalid_input") from None
+        ordered.append((timestamp, take_path))
+
+    has_timezone = [
+        timestamp.tzinfo is not None and timestamp.utcoffset() is not None
+        for timestamp, _ in ordered
+    ]
+    if any(has_timezone) and not all(has_timezone):
+        raise ValueError("invalid_input")
+    if all(has_timezone):
+        ordered = [
+            (timestamp.astimezone(datetime.timezone.utc), take_path)
+            for timestamp, take_path in ordered
+        ]
+
+    timestamps = [timestamp for timestamp, _ in ordered]
+    if len(set(timestamps)) != len(timestamps):
+        raise ValueError("invalid_input")
+    return [take_path for _, take_path in sorted(ordered)]
+
+
 def process(takes_dir, interference_dir, out_dir):
     takes_path = Path(takes_dir)
     interference_path = Path(interference_dir)
@@ -179,6 +230,8 @@ def process(takes_dir, interference_dir, out_dir):
 
     if not take_paths or not interference_paths:
         raise ValueError("invalid_input")
+
+    take_paths = order_take_paths(take_paths)
 
     interference_sources = [read_wav(path) for path in interference_paths]
     prepared = []
