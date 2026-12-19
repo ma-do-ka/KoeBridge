@@ -2095,6 +2095,29 @@ import KoeBridgeCore
         }
     }
 
+    @Test(arguments: [true, false])
+    func frontPIDLossAfterRecaptureBlocksFirstPost(duringPreflight: Bool) async {
+        let f = Fixture()
+        f.recover()
+        var frontPID: pid_t? = f.pid
+        var t = rootTransport(f) { reads, stage, _ in
+            if duringPreflight && stage == .preflight { frontPID = nil }
+            reads.frontPID = { frontPID }
+        }
+        t.ax.frontPID = { frontPID }
+        // In the second case preflight succeeds, then the PID disappears before chunk one.
+        let snapshot = t.snapshot
+        t.snapshot = { target, trace in
+            frontPID = nil
+            return snapshot(target, trace)
+        }
+        let report = await TextInsertion.deliver("x", to: nil, transport: t)
+        #expect(f.captures == 1 && report.target?.pid == f.pid)
+        #expect(report.reason == (duringPreflight ? "frontmost_application_unavailable" : "active_app_changed"))
+        #expect(report.outcome == .focusChanged && report.receipt == nil)
+        #expect(!report.eventsPosted && f.posts == 0 && f.slots.isEmpty)
+    }
+
     @Test func resolutionOwnerMismatchCannotRecoverButMissingAndFailedReadsCan() async {
         enum Shape: CaseIterable { case foreignOwner, absent, failedGetPid, readError }
         let checkpoints: [(Stage, Int)] = [(.preflight, 0), (.posting, 1), (.posting, 2)]
