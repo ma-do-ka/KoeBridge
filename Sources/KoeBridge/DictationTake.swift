@@ -98,6 +98,10 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     var mic: MicrophoneCapture?
     var continuation: AsyncStream<CapturePacket>.Continuation?
     var rescueAudio: RescueAudioSummary?
+    /// The controller supplies its session logger so fixture takes can keep
+    /// ordinary rescue breadcrumbs in their dedicated diagnostic output.
+    var recordSession: (() -> String) -> Void = { DiagnosticLog.record($0()) }
+
     var startupTask: Task<Void, Never>?
     var worker: Task<Void, Never>?
     var permissionTask: Task<Void, Never>?
@@ -205,15 +209,22 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
         guard audioBackup.count <= Self.maximumRescueBytes else {
             throw VoiceController.AppError.localRecoveryTooLong
         }
-        DiagnosticLog.record("\(cloudEngine.rawValue) transmit failed; attempting Apple on-device recovery")
-        if cloudEngine == .gemini, let audio = rescueAudio {
-            inputDiagnostics?.beginRescue(audio: audio, bytes: audioBackup.count, dropped: audioIntegrity.droppedChunks)
-        }
+        recordSession { "\(cloudEngine.rawValue) transmit failed; attempting Apple on-device recovery" }
         let text = try await rescue()
         inputDiagnostics?.sample(.appleRaw, text)
         successfulEngine = .local
         return text
     }
+
+    /// Rescue evidence starts only once PCM has actually entered Apple's
+    /// recognizer. Failures while waiting for recovery ownership or permission
+    /// therefore do not produce an audio row or stage rows.
+    func rescuePlaybackStarted() {
+        guard let audio = rescueAudio else { return }
+        inputDiagnostics?.beginRescue(audio: audio, bytes: audioBackup.count,
+                                      dropped: audioIntegrity.droppedChunks)
+    }
+
     var geminiAttempted = false
     var amiVoiceAttempted = false
     var appleAttempted = false

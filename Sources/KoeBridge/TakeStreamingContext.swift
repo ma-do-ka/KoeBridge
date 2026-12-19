@@ -19,6 +19,8 @@ import KoeBridgeCore
         let degraded: Bool
         let unitCount: Int
         let appliedSentences: Int
+        /// True only when at least one sentence post-processing task ran.
+        let postProcessingExecuted: Bool
         let fallbackSentences: Int
         let boundarySources: [SentenceBoundarySource: Int]
     }
@@ -29,6 +31,7 @@ import KoeBridgeCore
     private var tasks: [Task<Void, Never>] = []
     private var appliedSentences = 0
     private var fallbackSentences = 0
+    private var postProcessingExecuted = false
     private var sealed = false
     private let postProcess: @MainActor (String) async -> (text: String, applied: Bool)
     private let postProcessEligible: Bool
@@ -59,6 +62,7 @@ import KoeBridgeCore
         let index = unit.index
         let processor = postProcess
         tasks.append(Task { [weak self] in
+            self?.postProcessingExecuted = true
             guard let self, !Task.isCancelled, !self.cancelled else { return }
             let result = await processor(unit.text)
             guard !Task.isCancelled, !self.cancelled else { return }
@@ -101,6 +105,7 @@ import KoeBridgeCore
         return Outcome(rawText: rawText, processedText: processedText,
                        degraded: false, unitCount: units.count,
                        appliedSentences: appliedSentences,
+                       postProcessingExecuted: postProcessingExecuted,
                        fallbackSentences: fallbackSentences,
                        boundarySources: sources)
     }
@@ -108,6 +113,7 @@ import KoeBridgeCore
     private func degradedOutcome(_ finalText: String) -> Outcome {
         Outcome(rawText: finalText, processedText: finalText, degraded: true,
                 unitCount: units.count, appliedSentences: appliedSentences,
+                postProcessingExecuted: postProcessingExecuted,
                 fallbackSentences: fallbackSentences, boundarySources: [:])
     }
 

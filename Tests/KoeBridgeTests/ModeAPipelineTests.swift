@@ -167,6 +167,32 @@ private enum Offline: Error { case synthetic }
         let lines = try sink.read()
         #expect(lines.first == "stage=audio takeID=\(take.id) bytes=14 chunks=4 even=2 odd=2 gaps=3 duplicates=1 droppedChunks=0 droppedBuffers=2 conversionErrors=3 interrupted=0")
     }
+
+    @Test func ineligibleStreamingSealDoesNotClaimPostProcessing() async {
+        let context = TakeStreamingContext(postProcessEligible: false) { text in
+            (text: text + "P", applied: true)
+        }
+        context.ingest(finalizedPrefix: "救済文。")
+        let outcome = await context.seal(finalText: "救済文。", markFallback: { _ in
+            Issue.record("ineligible streaming must not arm post-process fallback")
+        })
+        #expect(!outcome.degraded)
+        #expect(!outcome.postProcessingExecuted)
+        #expect(outcome.appliedSentences == 0)
+        #expect(outcome.processedText == outcome.rawText)
+    }
+
+    @Test func rescueTraceBeginsOnlyAfterPlaybackStarts() throws {
+        let sink = StageSink()
+        defer { sink.close() }
+        let take = DictationTake(preferred: .gemini, style: .verbatim, japaneseHint: false,
+            vocabulary: [], shouldPaste: false, options: .init())
+        take.inputDiagnostics = try sink.trace(take.id)
+        take.rescueAudio = RescueAudioSummary()
+        take.inputDiagnostics?.finishRescueIfNeeded()
+        #expect(try sink.read().isEmpty)
+    }
+
 }
 
 @MainActor struct ModeAIntegrationTests {

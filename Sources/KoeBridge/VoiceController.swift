@@ -1322,6 +1322,7 @@ import KoeBridgeEngines
         }
         guard finished.begin(take.id) else { return }
         take.inputDiagnostics = preparation.makeInputTrace(take.id)
+        take.recordSession = preparation.recordSession
         take.inputDiagnostics?.record(.session, stage: .requested, [
             .pending: .integer(finished.count),
             .shouldPaste: .flag(take.shouldPaste),
@@ -1857,6 +1858,7 @@ import KoeBridgeEngines
             try Task.checkCancellation()
             let end = min(offset + 3_200, length)
             try await local.appendRecoveryPCM(take.audioBackup, range: offset..<end)
+            if offset == 0 { take.rescuePlaybackStarted() }
             take.appleAudioBytes += end - offset
             offset = end
         }
@@ -1933,7 +1935,12 @@ import KoeBridgeEngines
         precondition(pipeline.id == take.id && syntheticPipeline == nil && inFlight.isEmpty)
         guard finished.begin(take.id) else { preconditionFailure("Fixture queue unavailable") }
         syntheticPipeline = pipeline
-        defer { syntheticPipeline = nil }
+        let recordSession = take.recordSession
+        take.recordSession = { _ in }
+        defer {
+            take.recordSession = recordSession
+            syntheticPipeline = nil
+        }
         inFlight[take.id] = take
         await transmit(stream, take: take)
         await take.postProcessTask?.value
@@ -1952,6 +1959,7 @@ import KoeBridgeEngines
                     result = try await take.transcribeLive(stream, send: { _ in },
                         finish: { try pipeline.finish() }, rescue: {
                             take.fellBackToApple = true
+                            take.rescuePlaybackStarted()
                             return pipeline.rescue()
                         })
                     break
@@ -2042,7 +2050,9 @@ import KoeBridgeEngines
                     guard !take.finished, !Task.isCancelled else { return }
                     take.inputDiagnostics?.sample(.reviewed, output)
                     if output == original, take.review?.status != .needsReview {
+                        if sealed.postProcessingExecuted {
                         take.inputDiagnostics?.sample(.postProcessed, sealed.processedText)
+                        }
                         resolve(take, text: sealed.processedText, reason: nil, postProcessed: true)
                     } else {
                         // Review changed or held the text: continue exactly as
