@@ -783,6 +783,23 @@ public enum VocabularySaveReceipt: String, Sendable {
     }
 }
 
+/// Local, paired vocabulary deletion only. Never a remote receipt.
+public enum VocabularySaveReceipt: String, Sendable {
+    case noRecord, verified, notWritten, interrupted
+    case learnedOnly, entriesOnly, neitherVerified
+
+    public var warning: String? {
+        switch self {
+        case .noRecord, .verified: return nil
+        case .notWritten: return "削除を開始できませんでした。辞書と学習元の最新の内容を確認してください。"
+        case .interrupted: return "前回の削除結果は未確認です。辞書と学習元の両方を確認してください。"
+        case .learnedOnly: return "学習元の変更は確認できましたが、辞書への保存は未確認です。"
+        case .entriesOnly: return "辞書の変更は確認できましたが、学習元への保存は未確認です。"
+        case .neitherVerified: return "辞書と学習元の保存を確認できません。両方の内容を確認してください。"
+        }
+    }
+}
+
 public final class AmiVoiceDictionarySyncStore: @unchecked Sendable {
     public static let entriesKey = "amiVoiceDictionaryEntries"
     public static let profilesKey = "amiVoiceDictionaryProfiles"
