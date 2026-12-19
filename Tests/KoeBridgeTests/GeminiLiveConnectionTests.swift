@@ -7,17 +7,28 @@ import KoeBridgeEngines
 
 private final class ScriptedLiveSocket: GeminiSocket, @unchecked Sendable {
     let state = URLSessionTask.State.running
-    let frames = AsyncStream<URLSessionWebSocketTask.Message>.makeStream()
+    private let frames = AsyncThrowingStream<URLSessionWebSocketTask.Message, Error>.makeStream()
+    private let onEnd: @MainActor () async -> Void
+
+    init(onEnd: @escaping @MainActor () async -> Void = {}) {
+        self.onEnd = onEnd
+    }
+
     func resume() {}
     func receive() async throws -> URLSessionWebSocketTask.Message {
         var iterator = frames.stream.makeAsyncIterator()
-        guard let next = await iterator.next() else { throw CancellationError() }
+        guard let next = try await iterator.next() else { throw CancellationError() }
         return next
     }
-    func send(_ message: URLSessionWebSocketTask.Message) async throws {}
+    func send(_ message: URLSessionWebSocketTask.Message) async throws {
+        if case .string(let raw) = message, raw == (try GeminiWire.activityEnd()) {
+            await onEnd()
+        }
+    }
     func sendPing(pongReceiveHandler: @escaping @Sendable (Error?) -> Void) { pongReceiveHandler(nil) }
     func cancel(with closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) { frames.continuation.finish() }
     func feed(_ json: String) { frames.continuation.yield(.string(json)) }
+    func disconnect() { frames.continuation.finish(throwing: URLError(.networkConnectionLost)) }
 }
 
 @MainActor struct GeminiLiveConnectionTests {
@@ -177,6 +188,96 @@ private final class ScriptedLiveSocket: GeminiSocket, @unchecked Sendable {
             selected.cancel()
             #expect(connections == (scenario == "healthy" ? 1 : 2))
         }
+    }
+
+    private func startActivity(_ socket: ScriptedLiveSocket) async throws -> GeminiLiveConnection {
+        socket.feed(#"{"setupComplete":{}}"#)
+        let cloud = GeminiLiveConnection { _ in socket }
+        try await cloud.connect(apiKey: "fixture", vocabulary: [], style: .verbatim, japaneseHint: false)
+        do {
+            try await cloud.sendAudio(Data([1, 2]))
+            return cloud
+        } catch {
+            cloud.cancel()
+            throw error
+        }
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !condition() && ContinuousClock.now < deadline { await Task.yield() }
+        return condition()
+    }
+
+    @Test func receiveDropAfterEndWriteFailsFinalizationAndPreservesRecoveryText() async throws {
+        var endWrites = 0
+        let socket = ScriptedLiveSocket { endWrites += 1 }
+        let cloud = try await startActivity(socket)
+        defer { cloud.cancel() }
+        let take = makeTake()
+        take.cloud = cloud
+        var events: [TranscribeEvent] = []
+        cloud.onEvent = { events.append($0) }
+        socket.feed(#"{"serverContent":{"inputTranscription":{"text":"G08"}}}"#)
+        try #require(await waitUntil { cloud.assembler.committedText == "G08" })
+        try await cloud.endAudio()
+        try #require(endWrites == 1)
+
+        // The write succeeded, but the receiver drops before any end acknowledgement.
+        socket.disconnect()
+        do {
+            _ = try await cloud.awaitFinal()
+            Issue.record("Delivered a final without an end acknowledgement")
+        } catch GeminiLiveConnection.ConnectionError.setup(let reason) {
+            #expect(events == [.final("G08"), .error(reason)])
+        }
+        #expect(cloud.assembler.committedText == "G08")
+        #expect(take.recoverableText == "G08")
+    }
+
+    @Test func lateTurnCompleteDuringOldEndWriteStaysWithOldConnection() async throws {
+        let release = AsyncStream<Void>.makeStream()
+        var endPending = false
+        let oldSocket = ScriptedLiveSocket {
+            endPending = true
+            var iterator = release.stream.makeAsyncIterator()
+            _ = await iterator.next()
+            endPending = false
+        }
+        let old = try await startActivity(oldSocket)
+        defer { release.continuation.finish(); old.cancel() }
+        var oldEvents: [TranscribeEvent] = []
+        old.onEvent = { oldEvents.append($0) }
+        oldSocket.feed(#"{"serverContent":{"inputTranscription":{"text":"A"}}}"#)
+        try #require(await waitUntil { old.assembler.committedText == "A" })
+        let ending = Task { try await old.endAudio() }
+        try #require(await waitUntil { endPending })
+
+        let newSocket = ScriptedLiveSocket()
+        let current = try await startActivity(newSocket)
+        defer { current.cancel() }
+        var currentEvents: [TranscribeEvent] = []
+        current.onEvent = { currentEvents.append($0) }
+        newSocket.feed(#"{"serverContent":{"inputTranscription":{"text":"B"}}}"#)
+        newSocket.feed(#"{"serverContent":{"interimInputTranscription":{"text":"C"}}}"#)
+        try #require(await waitUntil { current.assembler.interim == "C" })
+        try #require(current.assembler.committedText == "B")
+        try #require(currentEvents == [.final("B"), .interim("C")])
+
+        oldSocket.feed(#"{"serverContent":{"turnComplete":true}}"#)
+        try #require(await waitUntil { oldEvents.contains(.turnComplete) })
+        try #require(endPending)
+        release.continuation.finish()
+        try await ending.value
+        let oldResult = try await old.awaitFinal()
+        #expect(oldResult == "A")
+        #expect(oldEvents == [.final("A"), .turnComplete])
+
+        // The new activity must still accept audio, even if its text looks unchanged.
+        try await current.sendAudio(Data([3, 4]))
+        #expect(current.assembler.committedText == "B")
+        #expect(current.assembler.interim == "C")
+        #expect(currentEvents == [.final("B"), .interim("C")])
     }
 
     @Test func overBudgetFinalsCloseSocketAndCannotDeliverOrRescuePrefix() async throws {
