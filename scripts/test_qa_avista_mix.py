@@ -37,6 +37,10 @@ def write_pcm_wav(path, samples, rate=16000):
         handle.writeframes(struct.pack("<{}h".format(len(samples)), *samples))
 
 
+def write_metadata(path, take_id, exported_at):
+    path.write_text(json.dumps({"take_id": take_id, "exported_at": exported_at}))
+
+
 class QaAVistaMixTest(unittest.TestCase):
     def run_script(self, takes, interference, output):
         stdout = io.StringIO()
@@ -143,6 +147,138 @@ class QaAVistaMixTest(unittest.TestCase):
 
             write_pcm_wav(takes / "take-invalid.wav", pcm(320, 8000), rate=8000)
             write_pcm_wav(interference / "noise.wav", pcm(320, 8000, phase=0.2))
+
+            code, stdout, stderr = self.run_script(takes, interference, output)
+
+            self.assertEqual(code, 1)
+            self.assertEqual(stdout, "")
+            self.assertEqual(stderr.strip(), "EVAL_REJECTED")
+
+    def test_metadata_exported_at_order_overrides_filename_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            takes = root / "takes"
+            interference = root / "interference"
+            output = root / "out"
+            takes.mkdir()
+            interference.mkdir()
+
+            write_pcm_wav(takes / "take-z-last.wav", pcm(321, 8000))
+            write_pcm_wav(takes / "take-a-first.wav", pcm(654, 8000))
+            write_metadata(
+                takes / "take-z-last.json",
+                "z-last",
+                "2024-01-01T00:00:00Z",
+            )
+            write_metadata(
+                takes / "take-a-first.json",
+                "a-first",
+                "2024-01-01T00:01:00Z",
+            )
+            write_pcm_wav(interference / "noise.wav", pcm(200, 4000, phase=0.2))
+
+            code, stdout, stderr = self.run_script(takes, interference, output)
+
+            self.assertEqual(code, 0)
+            self.assertEqual(stderr, "")
+            report = json.loads(stdout)
+            self.assertEqual(
+                [take["conditions"]["clean"]["samples"] for take in report["takes"]],
+                [321, 654],
+            )
+
+    def test_rejects_partial_take_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            takes = root / "takes"
+            interference = root / "interference"
+            output = root / "out"
+            takes.mkdir()
+            interference.mkdir()
+
+            write_pcm_wav(takes / "take-one.wav", pcm(320, 8000))
+            write_pcm_wav(takes / "take-two.wav", pcm(640, 8000))
+            write_metadata(
+                takes / "take-one.json",
+                "one",
+                "2024-01-01T00:00:00Z",
+            )
+            write_pcm_wav(interference / "noise.wav", pcm(200, 4000))
+
+            code, stdout, stderr = self.run_script(takes, interference, output)
+
+            self.assertEqual(code, 1)
+            self.assertEqual(stdout, "")
+            self.assertEqual(stderr.strip(), "EVAL_REJECTED")
+
+    def test_rejects_duplicate_exported_at(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            takes = root / "takes"
+            interference = root / "interference"
+            output = root / "out"
+            takes.mkdir()
+            interference.mkdir()
+
+            write_pcm_wav(takes / "take-one.wav", pcm(320, 8000))
+            write_pcm_wav(takes / "take-two.wav", pcm(640, 8000))
+            write_metadata(
+                takes / "take-one.json",
+                "one",
+                "2024-01-01T00:00:00Z",
+            )
+            write_metadata(
+                takes / "take-two.json",
+                "two",
+                "2024-01-01T00:00:00+00:00",
+            )
+            write_pcm_wav(interference / "noise.wav", pcm(200, 4000))
+
+            code, stdout, stderr = self.run_script(takes, interference, output)
+
+            self.assertEqual(code, 1)
+            self.assertEqual(stdout, "")
+            self.assertEqual(stderr.strip(), "EVAL_REJECTED")
+
+    def test_rejects_unparseable_exported_at(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            takes = root / "takes"
+            interference = root / "interference"
+            output = root / "out"
+            takes.mkdir()
+            interference.mkdir()
+
+            write_pcm_wav(takes / "take-one.wav", pcm(320, 8000))
+            write_metadata(
+                takes / "take-one.json",
+                "one",
+                "not-a-timestamp",
+            )
+            write_pcm_wav(interference / "noise.wav", pcm(200, 4000))
+
+            code, stdout, stderr = self.run_script(takes, interference, output)
+
+            self.assertEqual(code, 1)
+            self.assertEqual(stdout, "")
+            self.assertEqual(stderr.strip(), "EVAL_REJECTED")
+
+    def test_rejects_metadata_take_id_mismatch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            takes = root / "takes"
+            interference = root / "interference"
+            output = root / "out"
+            takes.mkdir()
+            interference.mkdir()
+
+            write_pcm_wav(takes / "take-one.wav", pcm(320, 8000))
+            write_metadata(
+                takes / "take-one.json",
+                "other",
+                "2024-01-01T00:00:00Z",
+            )
+            write_pcm_wav(interference / "noise.wav", pcm(200, 4000))
 
             code, stdout, stderr = self.run_script(takes, interference, output)
 
