@@ -148,6 +148,109 @@ struct MicrophoneRecoveryTests {
         }
     }
 
+    @Test func postCleanupSamplesUseNativeReadersAndStopAtBounds() throws {
+        let rig = Rig(.none)
+        let lifetime = rig.lifetime
+        let lease = try #require(lifetime.acquire())
+        let device = rig.devices[0]
+        let id = UUID()
+        let probe = MicrophoneCapture.CleanupObservation(lifetime: lifetime, lease: lease, node: device.node, capture: id)
+        func sample(_ ms: Int) -> String? {
+            probe.sample(now: { probe.began + Double(ms) / 1_000 })
+        }
+        #expect(sample(0) == nil)
+        #expect(lifetime.beginCleanup(lease))
+        lifetime.finishCleanup(lease, evidence: .init(stopped: true, hadTap: false))
+        let prefix = "mic_post_cleanup_sample capture=\(id.uuidString) elapsed_ms="
+        device.engine.fixtureRunning = true
+        #expect(sample(0) == prefix + "0 isRunning=true sampleRate=16000.0 channels=1")
+        #expect(sample(249) == nil)
+        device.engine.fixtureRunning = false
+        device.node.fixtureHardware = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)
+        #expect(sample(500) == prefix + "500 isRunning=false sampleRate=48000.0 channels=2")
+        device.engine.raiseOnRunningReadAfterStop = true
+        _ = LeasedMicrophoneTapGraph.stopEngine(device.engine)
+        device.node.raiseOnFormatRead = true
+        #expect(sample(1000) == prefix + "1000 isRunning=unknown sampleRate=unknown channels=unknown")
+        for index in 3..<10 { #expect(sample(index * 500) != nil) }
+        #expect(sample(5000) == nil)
+        let expired = MicrophoneCapture.CleanupObservation(lifetime: lifetime, lease: lease, node: device.node, capture: id)
+        #expect(expired.sample(now: { expired.began + 5.001 }) == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func postCleanupStopsAcrossReservationEvenAfterRelease(replace: Bool) throws {
+        let rig = Rig(.none, .none)
+        let lifetime = rig.lifetime
+        let lease = try #require(lifetime.acquire())
+        if replace {
+            lifetime.recordPreflightStopped(true, for: lease)
+            lifetime.retire(lease, preCommitFormatException: true)
+        }
+        #expect(lifetime.beginCleanup(lease))
+        lifetime.finishCleanup(lease, evidence: .init(stopped: true, hadTap: false, runningAtCleanup: false))
+        let probe = MicrophoneCapture.CleanupObservation(lifetime: lifetime, lease: lease,
+            node: rig.devices[0].node, capture: UUID())
+        #expect(probe.sample(now: { probe.began }) != nil)
+        let next = try #require(try lifetime.acquire(for: .capture, canAcquire: true))
+        #expect((lease.resource === next.resource) == !replace)
+        #expect(probe.sample(now: { probe.began + 0.5 }) == nil)
+        #expect(lifetime.beginCleanup(next))
+        lifetime.finishCleanup(next, evidence: .init(stopped: true, hadTap: false))
+        #expect(probe.sample(now: { probe.began + 0.5 }) == nil)
+    }
+
+    @Test func postCleanupObservationDoesNotStartWhenCancelledDuringTeardownWait() throws {
+        let rig = Rig(.none)
+        let lifetime = rig.lifetime
+        let lease = try #require(lifetime.acquire())
+        let cancelled = CleanupCancellationFlag()
+        let probe = MicrophoneCapture.CleanupObservation(
+            lifetime: lifetime,
+            lease: lease,
+            node: rig.devices[0].node,
+            capture: UUID(),
+            cancellationFlag: cancelled
+        )
+
+        #expect(lifetime.beginCleanup(lease))
+        lifetime.finishCleanup(lease, evidence: .init(stopped: true, hadTap: false))
+
+        // Models cancellation arriving while failed-start teardown is awaiting
+        // lifecycleQueue completion, before the catch path can schedule polling.
+        cancelled.cancel()
+        #expect(probe.sample(now: { probe.began }) == nil)
+    }
+
+    @Test func postCleanupObservationStopsAfterCancellationDuringRetryWait() throws {
+        let rig = Rig(.none)
+        let lifetime = rig.lifetime
+        let lease = try #require(lifetime.acquire())
+        let cancelled = CleanupCancellationFlag()
+        let id = UUID()
+        let probe = MicrophoneCapture.CleanupObservation(
+            lifetime: lifetime,
+            lease: lease,
+            node: rig.devices[0].node,
+            capture: id,
+            cancellationFlag: cancelled
+        )
+
+        #expect(lifetime.beginCleanup(lease))
+        lifetime.finishCleanup(lease, evidence: .init(stopped: true, hadTap: false))
+
+        let prefix = "mic_post_cleanup_sample capture=\(id.uuidString) elapsed_ms="
+        rig.devices[0].engine.fixtureRunning = true
+        #expect(probe.sample(now: { probe.began })
+            == prefix + "0 isRunning=true sampleRate=16000.0 channels=1")
+
+        // Models cancellation after the first scheduled poll, while the
+        // asynchronous chain is waiting for its next retry interval.
+        cancelled.cancel()
+        #expect(probe.sample(now: { probe.began + 0.5 }) == nil)
+        #expect(probe.sample(now: { probe.began + 1.0 }) == nil)
+    }
+
     @MainActor private final class CleanupLog {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         var consent = InputDiagnosticConsent(enabled: true)
@@ -214,6 +317,7 @@ struct MicrophoneRecoveryTests {
         }
 
         func clean() {
+            consent.setEnabled(false)
             writer.flush()
             try? FileManager.default.removeItem(at: root)
         }
@@ -1458,7 +1562,9 @@ struct MicrophoneRecoveryTests {
         let expectedCode = (MicrophoneCapture.CaptureError.notReady(.inputRouteChanged) as NSError).code
         for (index, line) in failures.enumerated() {
             #expect(line.contains("take=\(take.uuidString) attempt=\(index + 1) category=input_route_changed code=\(expectedCode)"))
-            let elapsed = try #require(Int(line.components(separatedBy: "elapsed_ms=").last ?? ""))
+            let suffix = " runningAtCleanup=not_read"
+            #expect(line.hasSuffix(suffix))
+            let elapsed = try #require(Int(String(line.dropLast(suffix.count)).components(separatedBy: "elapsed_ms=").last ?? ""))
             #expect(abs(elapsed - (80 + index * 130)) <= 1)
         }
         #expect(result.count == 1)
@@ -1483,6 +1589,10 @@ struct MicrophoneRecoveryTests {
         let expectedCode = (MicrophoneCapture.CaptureError.notReady(.inputRouteChanged) as NSError).code
         #expect(failed.contains("category=input_route_changed code=\(expectedCode) elapsed_ms=9968"))
         #expect(!attempt.gate.didCommit)
+        let id = try #require(attempt.captureID)
+        try await observe("Missing post-cleanup evidence", log: replay.log) {
+            replay.log.read("mic").contains { $0.hasPrefix("mic_post_cleanup_sample capture=\(id.uuidString) elapsed_ms=") }
+        }
     }
 
     @Test(arguments: [false, true])
@@ -1842,6 +1952,10 @@ struct MicrophoneRecoveryTests {
         _ = try await awaitDelivery(replay, take: rejected.takeID)
         #expect(replay.rig.lifetime.disposition == .terminal)
         #expect(replay.failures().last?.contains("category=tap_graph_quarantined") == true)
+        let line = try #require(replay.failures().last)
+        let code = (MicrophoneGraphError.quarantined as NSError).code
+        let elapsed = try #require(Int(line.components(separatedBy: "elapsed_ms=").last ?? ""))
+        #expect(line == "mic_prepare_failed take=\(rejected.takeID.uuidString) attempt=1 category=tap_graph_quarantined code=\(code) elapsed_ms=\(elapsed)")
         await lane { #expect(replay.rig.factoryCalls == 2) }
     }
 
@@ -1907,6 +2021,7 @@ struct MicrophoneRecoveryTests {
         case .unreadable: "unknown"
         }
         #expect(cleanup.contains("runningAtCleanup=\(running) succeeded=false disposition=terminal"))
+        #expect(replay.failures().last?.hasSuffix(" runningAtCleanup=\(running)") == true)
         #expect(replay.waits.isEmpty)
         await lane {
             // One stop disarms input for the settled probe, one ends the take.

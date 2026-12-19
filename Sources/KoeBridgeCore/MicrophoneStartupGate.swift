@@ -587,7 +587,16 @@ public final class MicrophoneEngineLifetime<Resource: AnyObject>: @unchecked Sen
     private var state = State.available
     private var resource: Resource?
     private var retired: Resource?
-    private var activeToken: UUID?
+    // Diagnostic only. A complete acquire/release can fit between two samples.
+    private var latestLeaseToken: UUID?
+    private var activeToken: UUID? {
+        didSet { if let activeToken { latestLeaseToken = activeToken } }
+    }
+
+    package func canObserveReleasedLease(_ lease: Lease) -> Bool {
+        lock.withLock { activeToken == nil && latestLeaseToken == lease.token && generation == lease.generation }
+    }
+
     private var generation = 1
     private var cleanupStarted = false
     private var history = LeaseHistory()
