@@ -408,15 +408,24 @@ final class MicrophoneCapture: @unchecked Sendable {
                     startupDiagnostics?.note(stage)
                 }
             }
-            await stopAndWait()
-            if !(error is CancellationError),
-               !cleanupObservationCancelled.isCancelled,
-               let microphoneEvidence {
-                pendingObservation?.schedule(microphoneEvidence)
+            try await withTaskCancellationHandler { [self] in
+                await stopAndWait()
+                // The first handler's scope ended when the operation threw, so
+                // this second handler covers the teardown wait and the decision
+                // to begin post-cleanup polling. Cancellation here only sets the
+                // flag; teardown ordering itself is unchanged.
+                if !(error is CancellationError),
+                   !Task.isCancelled,
+                   !cleanupObservationCancelled.isCancelled,
+                   let microphoneEvidence {
+                    pendingObservation?.schedule(microphoneEvidence)
+                }
+                pendingObservation = nil
+                speechTrace?.finish()
+                throw error
+            } onCancel: { [self] in
+                cleanupObservationCancelled.cancel()
             }
-            pendingObservation = nil
-            speechTrace?.finish()
-            throw error
         }
     }
 

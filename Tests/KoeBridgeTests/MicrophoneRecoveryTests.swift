@@ -329,6 +329,42 @@ struct MicrophoneRecoveryTests {
         }
     }
 
+    /// Holds exactly the first engine stop so a test can cancel the actual
+    /// start task while MicrophoneCapture is awaiting teardown completion.
+    private final class StopGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var firstStopHeld = false
+        private let entered = DispatchSemaphore(value: 0)
+        private let released = DispatchSemaphore(value: 0)
+
+        func holdFirstStop() {
+            lock.lock()
+            let shouldHold = !firstStopHeld
+            firstStopHeld = true
+            lock.unlock()
+
+            guard shouldHold else { return }
+            entered.signal()
+            _ = released.wait(timeout: .distantFuture)
+        }
+
+        func waitUntilEntered() async throws {
+            for _ in 0..<ciSchedulingWaitIterations {
+                if entered.wait(timeout: .now()) == .success {
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            released.signal()
+            Issue.record("Engine stop did not enter the teardown hold")
+            throw CancellationError()
+        }
+
+        func release() {
+            released.signal()
+        }
+    }
+
     private func readyForPCM(_ rig: Rig, index: Int) async throws {
         for _ in 0..<ciSchedulingWaitIterations {
             if await lane({ rig.devices.indices.contains(index) && rig.devices[index].engine.starts == 1 }) { return }
@@ -721,6 +757,114 @@ struct MicrophoneRecoveryTests {
         }
         try await awaitCommit(handedTask)
         await handed.cancelAndWait()
+    }
+
+    @Test func cancellingStartDuringReadinessFailureTeardownSuppressesPostCleanupObservation() async throws {
+        let rig = Rig(.noPCM)
+        let log = CleanupLog()
+        defer { log.clean() }
+        let stopGate = StopGate()
+        defer { stopGate.release() }
+
+        rig.configureDevice = { device in
+            device.engine.onStop = {
+                stopGate.holdFirstStop()
+            }
+        }
+
+        let capture = rig.capture(makeEvidence: log.evidence)
+        let task = Task {
+            try await capture.start(deadline: 12.5, onAudio: { _ in
+                Issue.record("Readiness failure unexpectedly emitted audio")
+            })
+        }
+
+        try await readyForPCM(rig, index: 0)
+        await lane {
+            rig.clock.set(12.5)
+        }
+
+        // The held engine stop proves the start task reached the catch-side
+        // stopAndWait(), rather than being cancelled during startup itself.
+        try await stopGate.waitUntilEntered()
+        task.cancel()
+        stopGate.release()
+
+        let error: Error?
+        do {
+            try await awaitCommit(task)
+            Issue.record("Expected readiness failure")
+            error = nil
+        } catch let caught {
+            error = caught
+        }
+
+        #expect((error as? MicrophoneCapture.CaptureError)?.diagnosticCategory == "no_buffers")
+
+        // Do not merely inspect immediately after the failed start: poll for
+        // the bounded window in which a wrongly scheduled observer would
+        // write its first sample.
+        var microphoneLines: [String] = []
+        for _ in 0..<ciSchedulingWaitIterations {
+            microphoneLines = log.read("mic")
+            if microphoneLines.contains(where: { $0.contains("mic_post_cleanup_sample") }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(microphoneLines.contains(where: {
+            $0.contains("mic_cleanup_disposition")
+        }))
+        #expect(microphoneLines.filter({
+            $0.contains("mic_post_cleanup_sample")
+        }).isEmpty)
+    }
+
+    @Test func readinessFailureWithoutCancellationStartsPostCleanupObservation() async throws {
+        let rig = Rig(.noPCM)
+        let log = CleanupLog()
+        defer { log.clean() }
+        let capture = rig.capture(makeEvidence: log.evidence)
+        let task = Task {
+            try await capture.start(deadline: 12.5, onAudio: { _ in
+                Issue.record("Readiness failure unexpectedly emitted audio")
+            })
+        }
+
+        try await readyForPCM(rig, index: 0)
+        await lane {
+            rig.clock.set(12.5)
+        }
+
+        let error: Error?
+        do {
+            try await awaitCommit(task)
+            Issue.record("Expected readiness failure")
+            error = nil
+        } catch let caught {
+            error = caught
+        }
+
+        #expect((error as? MicrophoneCapture.CaptureError)?.diagnosticCategory == "no_buffers")
+
+        var microphoneLines: [String] = []
+        for _ in 0..<ciSchedulingWaitIterations {
+            microphoneLines = log.read("mic")
+            if microphoneLines.contains(where: {
+                $0.contains("mic_post_cleanup_sample")
+            }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(microphoneLines.contains(where: {
+            $0.contains("mic_cleanup_disposition")
+        }))
+        #expect(microphoneLines.contains(where: {
+            $0.contains("mic_post_cleanup_sample")
+        }))
     }
 
     @Test(arguments: [Fault.prepare, .readback, .start, .startException, .noPCM, .formatException,

@@ -85,6 +85,8 @@
 }
 
 - (void)stop {
+    void (^onStop)(void) = self.onStop;
+    if (onStop != nil) { onStop(); }
     _stops++;
     _didReadStopResult = NO;
     if (_raiseOnStop) {
