@@ -1469,7 +1469,7 @@ import KoeBridgeEngines
                     if let format = candidate.formatSnapshot {
                         preparation.recordMicrophone { "mic_prepare_format take=\(take.id.uuidString) attempt=\(attempts) \(format.diagnosticFields)" }
                     }
-                    preparation.recordMicrophone { "mic_prepare_failed take=\(take.id.uuidString) attempt=\(attempts) category=\(category) code=\((error as NSError).code) elapsed_ms=\(Int(elapsed * 1_000))" }
+                    preparation.recordMicrophone { "mic_prepare_failed take=\(take.id.uuidString) attempt=\(attempts) category=\(category) code=\((error as NSError).code) elapsed_ms=\(Int(elapsed * 1_000))" + (candidate.lastCleanupReadback?.field ?? "") }
                     guard let delay = MicrophoneCapture.retryDelay(for: error, policy: retryPolicy,
                         attempts: attempts, elapsed: elapsed, disposition: recoveryDisposition) else { throw error }
                     status = "マイクの接続準備を待っています…（\(attempts + 1)/\(retryPolicy.maximumAttempts)）"
