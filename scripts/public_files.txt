@@ -386,6 +386,7 @@ Tests/KoeBridgeTests/ShortcutConflictTests.swift
 Tests/KoeBridgeTests/TakeStreamingContextTests.swift
 Tests/KoeBridgeTests/TextInsertionTransportTests.swift
 Tests/KoeBridgeTests/UsageMonitorAggregationTests.swift
+Tests/KoeBridgeTests/VocabularySyncBarPolicyTests.swift
 Tests/KoeBridgeTests/VoiceCommandPresentationTests.swift
 Tools/KoeBridgeBench/BenchModels.swift
 Tools/KoeBridgeBench/BenchReport.swift

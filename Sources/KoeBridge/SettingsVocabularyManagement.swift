@@ -23,6 +23,23 @@ private enum AmiVoiceVocabularyUI {
     }
 }
 
+/// Decision seam for the vocabulary sync status bar and exclude/restore
+/// toasts (night P1 item 4): the offline wording is used only when the last
+/// error class is network, and a failed operation never shows its success
+/// message. Pure and internal so unit tests can pin both rules.
+enum VocabularySyncBarPolicy {
+    static func pendingMessage(lastErrorClass: AmiVoiceDictionarySyncErrorClass?, pendingCount: Int) -> String {
+        if lastErrorClass == .network {
+            return AmiVoiceVocabularyManagementCopy.syncBarPending(pendingCount)
+        }
+        return AmiVoiceVocabularyManagementCopy.syncBarPendingNeutral(pendingCount)
+    }
+
+    static func operationToast(succeeded: Bool, successMessage: String, failureMessage: String) -> String {
+        succeeded ? successMessage : failureMessage
+    }
+}
+
 /// Short status badge: label text plus a shape icon — never color alone (LST-07).
 struct AmiVoiceVocabularyStatusBadge: View {
     let state: AmiVoiceDictionaryEntryState?
@@ -157,7 +174,7 @@ struct AmiVoiceSyncStatusSection: View {
         } else {
             switch status.lastResult {
             case .temporaryFailure, .alreadyInFlight, .storeFailure:
-                Label(copy.syncBarPending(status.pendingCount), systemImage: status.manualIssue == nil ? "wifi.exclamationmark" : "pause.circle")
+                Label(VocabularySyncBarPolicy.pendingMessage(lastErrorClass: status.lastErrorClass, pendingCount: status.pendingCount), systemImage: status.manualIssue == nil ? "wifi.exclamationmark" : "pause.circle")
                     .font(.system(size: 12))
                     .foregroundStyle(.orange)
             case .success, .noChanges:
@@ -166,12 +183,12 @@ struct AmiVoiceSyncStatusSection: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 } else {
-                    Label(copy.syncBarPending(status.pendingCount), systemImage: "clock")
+                    Label(VocabularySyncBarPolicy.pendingMessage(lastErrorClass: status.lastErrorClass, pendingCount: status.pendingCount), systemImage: "clock")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
             default:
-                Label(copy.syncBarPending(status.pendingCount), systemImage: "clock")
+                Label(VocabularySyncBarPolicy.pendingMessage(lastErrorClass: status.lastErrorClass, pendingCount: status.pendingCount), systemImage: "clock")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
@@ -590,8 +607,14 @@ struct AmiVoiceVocabularyManagementSheet: View {
                 message: Text(copy.excludeConfirmBody),
                 primaryButton: .default(Text(copy.excludeConfirmButton)) {
                     Task {
-                        _ = await management.excludeEntry(id: row.entry.id, for: key)
-                        await MainActor.run { toastMessage = copy.excludeToast(surface: row.entry.written) }
+                        let succeeded = await management.excludeEntry(id: row.entry.id, for: key)
+                        await MainActor.run {
+                            toastMessage = VocabularySyncBarPolicy.operationToast(
+                                succeeded: succeeded,
+                                successMessage: copy.excludeToast(surface: row.entry.written),
+                                failureMessage: "除外を完了できませんでした。辞書の状態を確認して再試行してください。"
+                            )
+                        }
                     }
                 },
                 secondaryButton: .cancel()
@@ -617,8 +640,14 @@ struct AmiVoiceVocabularyManagementSheet: View {
                 },
                 secondaryButton: .cancel(Text(copy.deleteConfirmExcludeInstead)) {
                     Task {
-                        _ = await management.excludeEntry(id: row.entry.id, for: key)
-                        await MainActor.run { toastMessage = copy.excludeToast(surface: row.entry.written) }
+                        let succeeded = await management.excludeEntry(id: row.entry.id, for: key)
+                        await MainActor.run {
+                            toastMessage = VocabularySyncBarPolicy.operationToast(
+                                succeeded: succeeded,
+                                successMessage: copy.excludeToast(surface: row.entry.written),
+                                failureMessage: "除外を完了できませんでした。辞書の状態を確認して再試行してください。"
+                            )
+                        }
                     }
                 }
             )
@@ -857,16 +886,28 @@ struct AmiVoiceVocabularyManagementSheet: View {
             case .autoDisabled:
                 Button(copy.quarantineRestoreButton) {
                     Task {
-                        _ = await management.restoreEntry(id: row.entry.id, for: key)
-                        await MainActor.run { toastMessage = copy.quarantineRestoredToast(surface: row.entry.written) }
+                        let succeeded = await management.restoreEntry(id: row.entry.id, for: key)
+                        await MainActor.run {
+                            toastMessage = VocabularySyncBarPolicy.operationToast(
+                                succeeded: succeeded,
+                                successMessage: copy.quarantineRestoredToast(surface: row.entry.written),
+                                failureMessage: "復元を完了できませんでした。辞書の状態を確認して再試行してください。"
+                            )
+                        }
                     }
                 }.controlSize(.small)
                 Button(copy.quarantineEditButton) { editor = .edit(row.entry) }.controlSize(.small)
             case .ignored:
                 Button(copy.restoreExcludedButton) {
                     Task {
-                        _ = await management.restoreEntry(id: row.entry.id, for: key)
-                        await MainActor.run { toastMessage = copy.undoExcludedToast(surface: row.entry.written) }
+                        let succeeded = await management.restoreEntry(id: row.entry.id, for: key)
+                        await MainActor.run {
+                            toastMessage = VocabularySyncBarPolicy.operationToast(
+                                succeeded: succeeded,
+                                successMessage: copy.undoExcludedToast(surface: row.entry.written),
+                                failureMessage: "復元を完了できませんでした。辞書の状態を確認して再試行してください。"
+                            )
+                        }
                     }
                 }.controlSize(.small)
             case .syncFailed:
