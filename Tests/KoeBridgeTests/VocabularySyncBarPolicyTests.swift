@@ -46,6 +46,8 @@ func nilErrorClassGetsNeutralWording() {
     let expected = AmiVoiceVocabularyManagementCopy.syncBarPendingNeutral(1)
 
     #expect(message == expected)
+    #expect(!message.contains("オフライン"))
+    #expect(!message.contains("再同期します"))
 }
 
 @Test
