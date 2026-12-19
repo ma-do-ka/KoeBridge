@@ -877,9 +877,7 @@ public actor AmiVoiceDictionarySyncEngine {
                   let ticket = store.beginReflection(key, replacing: recovery?.generation) else {
                 return .init(kind: .storeFailure, profileKey: key, timestamp: now())
             }
-            var cancelledByTransport = false
             defer {
-                if cancelledByTransport { cancelScheduledRetry(for: key) }
                 store.releaseReflection(key, ownedBy: ticket)
                 notifyStatus(key)
             }
@@ -912,15 +910,15 @@ public actor AmiVoiceDictionarySyncEngine {
                     guard recovery == nil, !Task.isCancelled else {
                         return .init(kind: .storeFailure, profileKey: key, timestamp: now())
                     }
-                    if known == .unclassified {
+                    if let issue = known.manualIssue {
                         // Persist the hold before removing the interruption fence.
                         guard store.automaticSyncEnabled, store.ownsReflection(key, token: ticket) else {
                             return .init(kind: .storeFailure, profileKey: key, timestamp: now())
                         }
                         recordFailedSyncSnapshotIfAttempted(for: key, trigger: trigger, attemptedPairs: lastAttemptedPairs, rollbackSourceSnapshotID: rollbackSourceSnapshotID)
-                        let outcome = hold(.unclassified, profile: profile, key: key)
+                        let outcome = hold(issue, profile: profile, key: key)
                         guard outcome.kind == .temporaryFailure,
-                              store.resolveReflection(key, ownedBy: ticket) else {
+                              store.resolveReflection(key, ownedBy: ticket, requiringManualHold: issue) else {
                             return .init(kind: .storeFailure, profileKey: key, timestamp: now())
                         }
                         return outcome
@@ -928,7 +926,6 @@ public actor AmiVoiceDictionarySyncEngine {
                     guard store.resolveReflection(key, ownedBy: ticket) else {
                         return .init(kind: .storeFailure, profileKey: key, timestamp: now())
                     }
-                    cancelledByTransport = known == .temporary(.cancelled)
                     throw known
                 }
                 // The server accepted this overwrite; record the reflected
