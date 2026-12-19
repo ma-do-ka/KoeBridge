@@ -21,18 +21,11 @@ struct AmiVoiceVocabularyManagementTests {
         let defaults = try #require(VocabularyWriteFixture(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let transport = MockAmiVoiceDictionaryTransport()
-        transport.replaceHandler = { _ in
-            defaults.dropped = AmiVoiceDictionarySyncStore.profilesKey
-            throw AmiVoiceDictionaryTransportError.unclassified
-        }
         let profileID = try #require(AmiVoiceProfileID("kb_fixture"))
-        do {
-            _ = try await transport.replaceWords(
-                engine: .e2eJapaneseGeneral, samplingRate: .rate16k,
-                profileID: profileID, apiKey: "fixture", payloads: [])
-            #expect(Bool(false))
-        } catch {
-            #expect(Bool(true))
-        }
+        let returned = try await transport.replaceWords(
+            engine: .e2eJapaneseGeneral, samplingRate: .rate16k,
+            profileID: profileID, apiKey: "fixture", payloads: [])
+        #expect(returned.isEmpty)
+        #expect(transport.calls.map(\.method) == ["POST"])
     }
 }
