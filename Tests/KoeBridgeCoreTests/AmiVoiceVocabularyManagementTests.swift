@@ -65,7 +65,7 @@ struct AmiVoiceVocabularyManagementTests {
 
     @Test func droppedManualHoldRetainsInterruptionAcrossReopen() async throws {
         let failures: [AmiVoiceDictionaryTransportError] = [
-            .unclassified
+            .temporary(.network)
         ]
         for failure in failures {
             let suite = "KoeBridge.HoldReadback." + UUID().uuidString
