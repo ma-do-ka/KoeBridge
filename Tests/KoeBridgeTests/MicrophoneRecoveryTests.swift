@@ -200,6 +200,35 @@ struct MicrophoneRecoveryTests {
         #expect(probe.sample(now: { probe.began + 0.5 }) == nil)
     }
 
+    @Test func postCleanupObservationStopsAfterCancellationDuringRetryWait() throws {
+        let rig = Rig(.none)
+        let lifetime = rig.lifetime
+        let lease = try #require(lifetime.acquire())
+        let cancelled = CleanupCancellationFlag()
+        let id = UUID()
+        let probe = MicrophoneCapture.CleanupObservation(
+            lifetime: lifetime,
+            lease: lease,
+            node: rig.devices[0].node,
+            capture: id,
+            cancellationFlag: cancelled
+        )
+
+        #expect(lifetime.beginCleanup(lease))
+        lifetime.finishCleanup(lease, evidence: .init(stopped: true, hadTap: false))
+
+        let prefix = "mic_post_cleanup_sample capture=\(id.uuidString) elapsed_ms="
+        rig.devices[0].engine.fixtureRunning = true
+        #expect(probe.sample(now: { probe.began })
+            == prefix + "0 isRunning=true sampleRate=16000.0 channels=1")
+
+        // Models cancellation after the first scheduled poll, while the
+        // asynchronous chain is waiting for its next retry interval.
+        cancelled.cancel()
+        #expect(probe.sample(now: { probe.began + 0.5 }) == nil)
+        #expect(probe.sample(now: { probe.began + 1.0 }) == nil)
+    }
+
     @MainActor private final class CleanupLog {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         var consent = InputDiagnosticConsent(enabled: true)

@@ -1475,7 +1475,12 @@ import KoeBridgeEngines
                     status = "マイクの接続準備を待っています…（\(attempts + 1)/\(retryPolicy.maximumAttempts)）"
                     recordMicrophoneNotice(MicrophoneNoticeBinding.state(for: error, disposition: recoveryDisposition),
                         timing: .retryInProgress)
-                    try await preparation.waitBeforeRetry(delay)
+                    do {
+                        try await preparation.waitBeforeRetry(delay)
+                    } catch {
+                        candidate.stopCleanupObservation()
+                        throw error
+                    }
                 }
             }
             guard let capture = readyCapture else { throw MicrophoneCapture.CaptureError.noInput }
