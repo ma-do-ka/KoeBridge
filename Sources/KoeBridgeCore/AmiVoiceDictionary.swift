@@ -835,6 +835,51 @@ public final class AmiVoiceDictionarySyncStore: @unchecked Sendable {
         return entriesStore.save(rows)
     }
 
+    /// A POST ticket owns an attempt, not every later revision of the row.
+    /// Apply only matching rejections under the same writer lock as paired deletes.
+    /// nil = unverified store/owner; zero = all rejected rows changed or vanished.
+    func quarantineSentRows(
+        _ ids: Set<UUID>, sent: [SnapshotPair], detail: String?,
+        for key: AmiVoiceDictionaryProfileKey, ownedBy ticket: UInt64
+    ) -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard activeReflections[key] == ticket, reflectionLocked(key) == ticket else { return nil }
+        guard !ids.isEmpty else { return 0 }
+        var rows = entriesStore.rows
+        let current = SettingsArray<AmiVoiceDictionaryEntry>(Self.entriesKey, defaults: defaults)
+        guard current.state != .corrupt, current.rows == rows else { return nil }
+        var revisions: [UUID: AmiVoiceDictionaryEntry] = [:]
+        for pair in sent where ids.contains(pair.entry.id) {
+            guard revisions.updateValue(pair.entry, forKey: pair.entry.id) == nil else { return nil }
+        }
+        var count = 0
+        for index in rows.indices {
+            let row = rows[index]
+            guard var expected = revisions[row.id],
+                  let state = row.engineState(for: key), state.state.participatesInSnapshot,
+                  expected.engineState(for: key) == state else { continue }
+            // Changes on a different profile do not invalidate this profile.
+            // Compare the content too: a recreated row may reuse generation 1.
+            expected.engineStates = row.engineStates
+            guard expected == row else { continue }
+            rows[index].updateEngineState(for: key) { state in
+                state.state = .syncFailed
+                state.dirty = true
+                state.failureCount += 1
+                state.lastErrorClass = .validation
+                state.lastErrorDetail = detail
+                state.generation &+= 1
+            }
+            count += 1
+        }
+        guard count > 0 else { return 0 }
+        guard entriesStore.save(rows) else { return nil }
+        let readback = SettingsArray<AmiVoiceDictionaryEntry>(Self.entriesKey, defaults: defaults)
+        guard readback.state == .loaded, readback.rows == rows else { return nil }
+        return count
+    }
+
     static let vocabularyReceiptKey = "amiVoiceVocabularyDeleteReceiptV1"
     private var currentDeleteReceipt: VocabularySaveReceipt = .noRecord
 
@@ -1143,12 +1188,23 @@ extension AmiVoiceDictionarySyncStore {
 
     func resolveReflection(
         _ key: AmiVoiceDictionaryProfileKey, ownedBy token: UInt64,
-        confirmedEntryRejection: Bool = false
+        confirmedEntryRejection: Bool = false,
+        requiringManualHold issue: AmiVoiceDictionaryManualIssue? = nil
     ) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard confirmedEntryRejection || defaults.bool(forKey: Self.automaticSyncEnabledKey),
               activeReflections[key] == token, reflectionLocked(key) == token else { return false }
+        if let issue {
+            // A successful set() alone does not prove the hold can be reloaded.
+            // Re-read in process under the writer lock; this is not an fsync.
+            let readback = SettingsArray<AmiVoiceDictionaryProfile>(Self.profilesKey, defaults: defaults)
+            let matches = readback.rows.filter { $0.key == key }
+            guard readback.state == .loaded, readback.rows == profilesStore.rows,
+                  matches.count == 1, let saved = matches.first,
+                  saved.lastResult == .temporaryFailure, saved.lastErrorClass == .unknown,
+                  saved.manualIssueCode == issue.rawValue else { return false }
+        }
         defaults.removeObject(forKey: Self.reflectionKey(key))
         return reflectionLocked(key) == nil
     }
