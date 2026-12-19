@@ -563,5 +563,74 @@ import KoeBridgeCore
         store.sweep(history: &history)
         #expect(history.entries.first?.audioAsset == nil) // corrupt metadata cannot overflow +44
     }
+
+    @Test func clearedIDStaysUnreadableThroughStaleHistoryAfterAccessRestored() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = root.appendingPathComponent("audio")
+        defer {
+            _ = chmod(directory.path, 0o700)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let historyURL = root.appendingPathComponent("history.json")
+        var history = TranscriptHistoryStore(fileURL: historyURL)
+        history.remember("fixture", isPartial: false, delivery: .reviewRequired, engine: "test")
+        let record = try #require(history.entries.first)
+        let writer = RetainedAudioStore(directory: directory)
+        writer.write(pcm: Data([1, 0]), record: record, history: &history)
+        let asset = try #require(history.entries.first?.audioAsset)
+        let file = directory.appendingPathComponent(record.id.uuidString + ".wav")
+        let wav = try Data(contentsOf: file)
+        // The write-time history copy keeps its reference; it is never reloaded.
+        let stale = history
+        #expect(stale.entries.first?.audioAsset == asset)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: directory.path)
+        var loaded = TranscriptHistoryStore(fileURL: historyURL)
+        let clearing = RetainedAudioStore(directory: directory)
+        clearing.reconcileAtLaunch(history: &loaded, retentionEnabled: false)
+        #expect(loaded.entries.first?.audioAsset == nil)
+        #expect(TranscriptHistoryStore(fileURL: historyURL).entries.first?.audioAsset == nil)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        #expect(try Data(contentsOf: file) == wav)
+        // Contract 1: a cleared id must not become readable again through a
+        // stale history copy once the surviving WAV is reachable, with no
+        // intervening second clear.
+        var staleCopy = stale
+        let recovered = RetainedAudioStore(directory: directory)
+        #expect(throws: RetainedAudioStore.ReplayError.unavailable) {
+            try recovered.prepareRead(record.id, history: &staleCopy)
+        }
+        #expect(staleCopy.entries.first?.audioAsset == nil)
+        #expect(staleCopy.entries.first?.text == "fixture")
+    }
+
+    @Test func clearedIDStaysUnreadableThroughStaleHistoryAfterHardLinkRemoved() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var history = TranscriptHistoryStore(fileURL: root.appendingPathComponent("history.json"))
+        history.remember("fixture", isPartial: false, delivery: .reviewRequired, engine: "test")
+        let record = try #require(history.entries.first)
+        let store = RetainedAudioStore(directory: root.appendingPathComponent("audio"))
+        store.write(pcm: Data([1, 0]), record: record, history: &history)
+        let asset = try #require(history.entries.first?.audioAsset)
+        let file = store.directory.appendingPathComponent(record.id.uuidString + ".wav")
+        let stale = history
+        #expect(stale.entries.first?.audioAsset == asset)
+        let linked = root.appendingPathComponent("linked.wav")
+        try FileManager.default.linkItem(at: file, to: linked)
+        store.clear(history: &history)
+        #expect(history.entries.first?.audioAsset == nil)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        try FileManager.default.removeItem(at: linked)
+        // No second clear: the surviving WAV must stay unreadable even for a
+        // history copy that still carries the reference.
+        var staleCopy = stale
+        #expect(throws: RetainedAudioStore.ReplayError.unavailable) {
+            try store.prepareRead(record.id, history: &staleCopy)
+        }
+        #expect(staleCopy.entries.first?.audioAsset == nil)
+        #expect(staleCopy.entries.first?.text == "fixture")
+    }
 }
 #endif
