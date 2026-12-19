@@ -162,7 +162,10 @@ private enum Offline: Error { case synthetic }
             for index in [3, 0, 3, 4] { continuation.yield(packets[index]) }
             continuation.finish()
         }
-        _ = try await take.transcribeLive(stream, send: { _ in }, finish: { throw Offline.synthetic }, rescue: { "a" })
+        _ = try await take.transcribeLive(stream, send: { _ in }, finish: { throw Offline.synthetic }, rescue: {
+            take.rescuePlaybackStarted()
+            return "a"
+        })
         take.inputDiagnostics?.finish()
         let lines = try sink.read()
         #expect(lines.first == "stage=audio takeID=\(take.id) bytes=14 chunks=4 even=2 odd=2 gaps=3 duplicates=1 droppedChunks=0 droppedBuffers=2 conversionErrors=3 interrupted=0")

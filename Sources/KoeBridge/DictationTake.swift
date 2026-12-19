@@ -98,6 +98,7 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     var mic: MicrophoneCapture?
     var continuation: AsyncStream<CapturePacket>.Continuation?
     var rescueAudio: RescueAudioSummary?
+    var rescueCloudEngine: RecognitionMode?
     /// The controller supplies its session logger so fixture takes can keep
     /// ordinary rescue breadcrumbs in their dedicated diagnostic output.
     var recordSession: (() -> String) -> Void = { DiagnosticLog.record($0()) }
@@ -210,6 +211,7 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
             throw VoiceController.AppError.localRecoveryTooLong
         }
         recordSession { "\(cloudEngine.rawValue) transmit failed; attempting Apple on-device recovery" }
+        rescueCloudEngine = cloudEngine
         let text = try await rescue()
         inputDiagnostics?.sample(.appleRaw, text)
         successfulEngine = .local
@@ -220,6 +222,7 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     /// recognizer. Failures while waiting for recovery ownership or permission
     /// therefore do not produce an audio row or stage rows.
     func rescuePlaybackStarted() {
+        guard rescueCloudEngine == .gemini else { return }
         guard let audio = rescueAudio else { return }
         inputDiagnostics?.beginRescue(audio: audio, bytes: audioBackup.count,
                                       dropped: audioIntegrity.droppedChunks)

@@ -121,7 +121,10 @@ import KoeBridgeCore
                     finish: {
                         if failure == "finish" { throw SyntheticFailure.offline }
                         return "x"
-                    }, rescue: { "yy" })
+                    }, rescue: {
+                        take.rescuePlaybackStarted()
+                        return "yy"
+                    })
                 take.inputDiagnostics?.finish()
                 if engine == .gemini && failure != "none" {
                     try #require(sink.lines.count == 7)
