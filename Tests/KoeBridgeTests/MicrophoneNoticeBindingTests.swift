@@ -73,5 +73,32 @@ struct MicrophoneNoticeBindingTests {
         #expect(!arguments[1].contains(bundlePath))
         #expect(!arguments[1].contains("4321"))
     }
+
+    @Test func failedRestartHelperDoesNotTerminate() {
+        var terminations = 0
+        var failures = 0
+        enum FixtureError: Error { case failed }
+        let restarted = ApplicationRelauncher.restart(
+            spawn: { throw FixtureError.failed },
+            terminate: { terminations += 1 },
+            reportFailure: { failures += 1 }
+        )
+        #expect(!restarted)
+        #expect(terminations == 0)
+        #expect(failures == 1)
+    }
+
+    @Test func successfulRestartHelperTerminatesWithoutFailure() {
+        var terminations = 0
+        var failures = 0
+        let restarted = ApplicationRelauncher.restart(
+            spawn: {},
+            terminate: { terminations += 1 },
+            reportFailure: { failures += 1 }
+        )
+        #expect(restarted)
+        #expect(terminations == 1)
+        #expect(failures == 0)
+    }
 }
 #endif
