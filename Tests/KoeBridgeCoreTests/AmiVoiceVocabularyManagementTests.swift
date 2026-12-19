@@ -63,6 +63,41 @@ struct AmiVoiceVocabularyManagementTests {
         }
     }
 
+    @Test func droppedManualHoldRetainsInterruptionAcrossReopen() async throws {
+        let failures: [AmiVoiceDictionaryTransportError] = [
+            .invalidRequest, .temporary(.cancelled), .temporary(.unexpectedStatus(302))
+        ]
+        for failure in failures {
+            let suite = "KoeBridge.HoldReadback." + UUID().uuidString
+            let defaults = try #require(VocabularyWriteFixture(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = AmiVoiceDictionarySyncStore(defaults: defaults)
+            let transport = MockAmiVoiceDictionaryTransport()
+            let key = AmiVoiceDictionaryProfileKey(engine: .e2eJapaneseGeneral, samplingRate: .rate16k)
+            let engine = AmiVoiceDictionarySyncEngine(
+                store: store, transport: transport, apiKeyProvider: { "fixture" })
+            let added = await engine.upsertEntry(.init(written: "Fixture"), for: key, state: .readyToSync)
+            try #require(added)
+            await engine.setAutomaticSyncEnabled(true)
+            transport.replaceHandler = { _ in
+                defaults.dropped = AmiVoiceDictionarySyncStore.profilesKey
+                throw failure
+            }
+            #expect(await engine.syncNow(for: key).kind == .storeFailure)
+            let ticket = try #require(store.pendingReflection(key))
+            defaults.dropped = nil
+            transport.replaceHandler = nil
+            let reopened = AmiVoiceDictionarySyncStore(defaults: defaults)
+            let next = AmiVoiceDictionarySyncEngine(
+                store: reopened, transport: transport, apiKeyProvider: { "fixture" })
+            #expect(reopened.showsInterruptedReflection(key))
+            #expect(await next.performLaunchConsistencyPass(for: key).kind == .storeFailure)
+            #expect(await next.syncNow(for: key, trigger: .retry).kind == .storeFailure)
+            #expect(reopened.pendingReflection(key) == ticket)
+            #expect(transport.calls.map(\.method) == ["POST"])
+        }
+    }
+
     @Test func oldMissingAndUnreadableReceiptsDoNotImplySuccess() throws {
         let suite = "KoeBridge.LocalReceipt." + UUID().uuidString
         let (defaults, store, _, _, _, _) = try makeManagement(suite: suite)

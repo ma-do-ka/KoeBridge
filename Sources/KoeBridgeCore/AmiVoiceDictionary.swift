@@ -1143,12 +1143,23 @@ extension AmiVoiceDictionarySyncStore {
 
     func resolveReflection(
         _ key: AmiVoiceDictionaryProfileKey, ownedBy token: UInt64,
-        confirmedEntryRejection: Bool = false
+        confirmedEntryRejection: Bool = false,
+        requiringManualHold issue: AmiVoiceDictionaryManualIssue? = nil
     ) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard confirmedEntryRejection || defaults.bool(forKey: Self.automaticSyncEnabledKey),
               activeReflections[key] == token, reflectionLocked(key) == token else { return false }
+        if let issue {
+            // A successful set() alone does not prove the hold can be reloaded.
+            // Re-read in process under the writer lock; this is not an fsync.
+            let readback = SettingsArray<AmiVoiceDictionaryProfile>(Self.profilesKey, defaults: defaults)
+            let matches = readback.rows.filter { $0.key == key }
+            guard readback.state == .loaded, readback.rows == profilesStore.rows,
+                  matches.count == 1, let saved = matches.first,
+                  saved.lastResult == .temporaryFailure, saved.lastErrorClass == .unknown,
+                  saved.manualIssueCode == issue.rawValue else { return false }
+        }
         defaults.removeObject(forKey: Self.reflectionKey(key))
         return reflectionLocked(key) == nil
     }
