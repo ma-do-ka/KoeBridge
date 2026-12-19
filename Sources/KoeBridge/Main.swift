@@ -80,6 +80,19 @@ enum ApplicationRelauncher {
         process.standardError = FileHandle.nullDevice
         try process.run()
     }
+
+    @discardableResult
+    static func restart(spawn: () throws -> Void, terminate: () -> Void,
+                        reportFailure: () -> Void) -> Bool {
+        do {
+            try spawn()
+            terminate()
+            return true
+        } catch {
+            reportFailure()
+            return false
+        }
+    }
 }
 
 @MainActor final class KoeBridgeAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
@@ -610,13 +623,21 @@ enum ApplicationRelauncher {
     }
     private func restartApplication() {
         statusPopover.performClose(nil)
-        do {
-            try ApplicationRelauncher.spawn(processID: ProcessInfo.processInfo.processIdentifier,
-                                            bundlePath: Bundle.main.bundleURL.path)
-        } catch {
-            DiagnosticLog.record("application relaunch helper failed")
-        }
-        NSApp.terminate(nil)
+        let restarted = ApplicationRelauncher.restart(
+            spawn: {
+                try ApplicationRelauncher.spawn(processID: ProcessInfo.processInfo.processIdentifier,
+                                                bundlePath: Bundle.main.bundleURL.path)
+            },
+            terminate: { NSApp.terminate(nil) },
+            reportFailure: { DiagnosticLog.record("application relaunch helper failed") }
+        )
+        guard !restarted else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "再起動できませんでした"
+        alert.informativeText = "アプリは終了していません。メニューから終了し、KoeBridgeを手動で開き直してください。"
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     @objc private func quit() {

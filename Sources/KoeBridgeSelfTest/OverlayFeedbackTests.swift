@@ -5,7 +5,8 @@ struct OverlayFeedbackTests {
     func unconfirmedSubmissionHasDistinctVisibleFeedback() {
         check(OverlayFeedback.sentUnconfirmed != .sent)
         check(OverlayFeedback.sentUnconfirmed.message != OverlayFeedback.sent.message)
-        check(OverlayFeedback.sentUnconfirmed.message == "入力完了")
+        check(OverlayFeedback.sentUnconfirmed.message == "入力は受理未確認です。入力先を確認してください")
+        check(!OverlayFeedback.sentUnconfirmed.message.contains("入力完了"))
     }
 
     func feedbackDoesNotClaimDestinationAcceptedText() {
