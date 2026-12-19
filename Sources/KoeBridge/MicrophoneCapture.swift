@@ -213,6 +213,13 @@ final class MicrophoneCapture: @unchecked Sendable {
     }
     private var configurationObserver: NSObjectProtocol?
     private var healthTimer: DispatchSourceTimer? // lifecycleQueue only
+    var diagnosticLosses: (buffers: Int, conversions: Int, interrupted: Bool) {
+        healthLock.lock()
+        let counts = (droppedBuffers, conversionErrors)
+        healthLock.unlock()
+        return (counts.0, counts.1, startupGate.recordingWasInterrupted)
+    }
+
     var lostBufferCount: Int {
         healthLock.lock()
         let losses = droppedBuffers + conversionErrors

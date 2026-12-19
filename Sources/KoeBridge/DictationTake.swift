@@ -96,7 +96,13 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     var settledUnconfirmedInputTargets: [TextInsertion.SettledUnconfirmedPredecessor] = []
     var targetCaptureReason = "not_attempted"
     var mic: MicrophoneCapture?
-    var continuation: AsyncStream<Data>.Continuation?
+    var continuation: AsyncStream<CapturePacket>.Continuation?
+    var rescueAudio: RescueAudioSummary?
+    var rescueCloudEngine: RecognitionMode?
+    /// The controller supplies its session logger so fixture takes can keep
+    /// ordinary rescue breadcrumbs in their dedicated diagnostic output.
+    var recordSession: (() -> String) -> Void = { DiagnosticLog.record($0()) }
+
     var startupTask: Task<Void, Never>?
     var worker: Task<Void, Never>?
     var permissionTask: Task<Void, Never>?
@@ -133,8 +139,8 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     var captureDrainedCleanly = false
     static let maximumRescueBytes = 50 * 32_000
 
-    func transcribeLive(
-        _ stream: AsyncStream<Data>,
+    func transcribeLive<Chunk: LivePCMChunk>(
+        _ stream: AsyncStream<Chunk>,
         cloudEngine: RecognitionMode = .gemini,
         budgetExceeded: (@MainActor () -> Bool)? = nil,
         send: (Data) async throws -> Void,
@@ -163,9 +169,11 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
         }
 
         var sendFailed = false
-        for await chunk in stream {
+        for await packet in stream {
+            let chunk = packet.pcm
             guard !finished, !Task.isCancelled else { throw CancellationError() }
             audioBackup.append(chunk)
+            rescueAudio?.retain(bytes: chunk.count, sequence: packet.producerSequence)
             if !sendFailed {
                 do { try await send(chunk) }
                 catch {
@@ -202,11 +210,24 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
         guard audioBackup.count <= Self.maximumRescueBytes else {
             throw VoiceController.AppError.localRecoveryTooLong
         }
-        DiagnosticLog.record("\(cloudEngine.rawValue) transmit failed; attempting Apple on-device recovery")
+        recordSession { "\(cloudEngine.rawValue) transmit failed; attempting Apple on-device recovery" }
+        rescueCloudEngine = cloudEngine
         let text = try await rescue()
+        inputDiagnostics?.sample(.appleRaw, text)
         successfulEngine = .local
         return text
     }
+
+    /// Rescue evidence starts only once PCM has actually entered Apple's
+    /// recognizer. Failures while waiting for recovery ownership or permission
+    /// therefore do not produce an audio row or stage rows.
+    func rescuePlaybackStarted() {
+        guard rescueCloudEngine == .gemini else { return }
+        guard let audio = rescueAudio else { return }
+        inputDiagnostics?.beginRescue(audio: audio, bytes: audioBackup.count,
+                                      dropped: audioIntegrity.droppedChunks)
+    }
+
     var geminiAttempted = false
     var amiVoiceAttempted = false
     var appleAttempted = false
