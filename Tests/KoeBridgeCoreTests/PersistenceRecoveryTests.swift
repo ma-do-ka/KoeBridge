@@ -218,6 +218,54 @@ struct PersistenceRecoveryTests {
         #expect(saved.entries.last?.deliveryDetail == "入力を確認")
     }
 
+    @Test func referencedAudioIDsIncludePersistedAndWorkingAudioUntilNextSuccessfulSave() throws {
+        let directory = root()
+        let files = FileManager.default
+        defer { try? files.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("history.json")
+        let backup = directory.appendingPathComponent("saved.json")
+
+        func asset(for record: TranscriptRecord) -> TranscriptRecord.AudioAsset {
+            .init(relativeFileName: record.id.uuidString + ".wav", pcmByteCount: 4,
+                  recordedAt: record.recordedAt, expiresAt: record.recordedAt.addingTimeInterval(3600))
+        }
+        func audioIDs(in rows: [TranscriptRecord]) -> Set<UUID> {
+            Set(rows.filter { $0.audioAsset != nil }.map(\.id))
+        }
+
+        var a = TranscriptRecord(engine: "test", text: "A", isPartial: false, delivery: .verifiedInserted)
+        let b = TranscriptRecord(engine: "test", text: "B", isPartial: false, delivery: .blockedFocus)
+        a.audioAsset = asset(for: a)
+        var archive = try RecentTranscriptArchive(fileURL: url)
+        try archive.insert(a)
+        try archive.insert(b)
+        var store = TranscriptHistoryStore(fileURL: url)
+        try #require(Set(store.entries.map(\.id)) == Set([a.id, b.id]))
+        #expect(store.referencedAudioIDs == Set([a.id]))
+
+        // A directory at the archive path rejects writes without relying on permissions.
+        try files.moveItem(at: url, to: backup)
+        try files.createDirectory(at: url, withIntermediateDirectories: false)
+        store.updateAudio(a.id, asset: nil)
+        #expect(!store.problem.isEmpty)
+        store.updateAudio(b.id, asset: asset(for: b))
+        #expect(!store.problem.isEmpty)
+        #expect(store.unsavedIDs == Set([a.id, b.id]))
+        #expect(audioIDs(in: store.entries) == Set([b.id]))
+        let saved = try RecentTranscriptArchive(fileURL: backup)
+        #expect(audioIDs(in: saved.entries) == Set([a.id]))
+        #expect(store.referencedAudioIDs == Set([a.id, b.id]))
+
+        try files.removeItem(at: url)
+        try files.moveItem(at: backup, to: url)
+        store.updateDelivery(b.id, to: .verifiedInserted)
+        #expect(store.problem.isEmpty)
+        #expect(store.referencedAudioIDs == Set([b.id]))
+        let reloaded = TranscriptHistoryStore(fileURL: url)
+        #expect(audioIDs(in: reloaded.entries) == Set([b.id]))
+        #expect(reloaded.referencedAudioIDs == store.referencedAudioIDs)
+    }
+
     @Test func corruptHistoryAllowsBoundedRecoveryWithoutOverwritingOriginal() throws {
         let directory = root()
         defer { try? FileManager.default.removeItem(at: directory) }
