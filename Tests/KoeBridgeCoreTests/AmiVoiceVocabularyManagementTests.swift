@@ -33,7 +33,7 @@ struct AmiVoiceVocabularyManagementTests {
             try #require(added)
             await engine.setAutomaticSyncEnabled(true)
             transport.replaceHandler = { _ in
-                defaults.dropped = AmiVoiceDictionarySyncStore.profilesKey
+                _ = defaults.dropped
                 throw failure
             }
             _ = await engine.syncNow(for: key)
