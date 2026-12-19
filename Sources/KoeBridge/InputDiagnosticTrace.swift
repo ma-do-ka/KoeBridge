@@ -3,8 +3,10 @@ import Foundation
 import KoeBridgeCore
 
 /// One recording's opt-in evidence. Capturing evidence does no disk I/O and
-/// never accepts transcript text, AX descriptions, window titles, or URLs.
-/// The owner flushes only after input and receipt reconciliation have ended.
+/// accepts transcript text only to derive UTF-8 byte counts and SHA-256
+/// digests; transcript text itself is never retained or written. AX
+/// descriptions, window titles, and URLs are not accepted. The owner flushes
+/// only after input and receipt reconciliation have ended.
 @MainActor final class InputDiagnosticTrace {
     let takeID: UUID
     private let consent: InputDiagnosticConsent.Token
@@ -51,11 +53,27 @@ import KoeBridgeCore
         uptime.isFinite ? Int(min(Double(Int.max / 2), max(0, uptime * 1_000))) : 0
     }
 
+    private var rescue: ModeAStageHash?
+
+    func beginRescue(audio: RescueAudioSummary, bytes: Int, dropped: Int) {
+        guard isCollecting else { return }
+        rescue = ModeAStageHash(audio: audio, bytes: bytes, dropped: dropped)
+    }
+
+    func sample(_ stage: ModeAStageHash.Stage, _ text: String) {
+        guard rescue != nil, isCollecting else { return }
+        rescue?.sample(stage, text)
+    }
+
+    func finishRescueIfNeeded() {
+        if rescue != nil { finish() }
+    }
+
     func finish() {
         guard !finished else { return }
         finished = true
         defer { buffer.discard() }
-        write({ buffer.renderedLines() }, consent)
+        write({ buffer.renderedLines() + (rescue?.lines(takeID: takeID) ?? []) }, consent)
     }
 
     static func milliseconds(since start: TimeInterval) -> Int {
