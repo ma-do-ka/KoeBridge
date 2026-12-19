@@ -717,4 +717,201 @@ import KoeBridgeCore
         }
     }
 }
+
+@MainActor
+struct NightDeterministicTests {
+    @Test
+    func recoveryAXConfigureDeadlineBoundaries() throws {
+        let element = AXUIElementCreateSystemWide()
+
+        do {
+            var recovery = RecoveryAX()
+            let values: [TimeInterval] = [10]
+            var index = 0
+            var calls: [(AXUIElement, Float)] = []
+            recovery.now = {
+                let value = values[index]
+                index += 1
+                return value
+            }
+            recovery.setTimeout = { element, timeout in
+                calls.append((element, timeout))
+                return .success
+            }
+
+            var expired = false
+            do {
+                try recovery.configure(element, until: 10)
+            } catch RecoveryAX.Failure.expired {
+                expired = true
+            } catch {
+                Issue.record("unexpected error")
+            }
+
+            #expect(expired)
+            #expect(calls.isEmpty)
+        }
+
+        do {
+            let deadline: TimeInterval = 100.05
+            let firstNow: TimeInterval = 100
+            var recovery = RecoveryAX()
+            let values: [TimeInterval] = [firstNow, firstNow]
+            var index = 0
+            var calls: [(AXUIElement, Float)] = []
+            recovery.now = {
+                let value = values[index]
+                index += 1
+                return value
+            }
+            recovery.setTimeout = { element, timeout in
+                calls.append((element, timeout))
+                return .success
+            }
+
+            try recovery.configure(element, until: deadline)
+
+            let expected = Float(min(deadline - firstNow, 0.08)).nextDown
+            #expect(calls.count == 1)
+            if let timeout = calls.first?.1 {
+                #expect(timeout == expected)
+            }
+        }
+
+        do {
+            let deadline: TimeInterval = 200.2
+            let firstNow: TimeInterval = 200
+            var recovery = RecoveryAX()
+            let values: [TimeInterval] = [firstNow, firstNow]
+            var index = 0
+            var calls: [(AXUIElement, Float)] = []
+            recovery.now = {
+                let value = values[index]
+                index += 1
+                return value
+            }
+            recovery.setTimeout = { element, timeout in
+                calls.append((element, timeout))
+                return .success
+            }
+
+            try recovery.configure(element, until: deadline)
+
+            let expected = Float(min(deadline - firstNow, 0.08)).nextDown
+            #expect(calls.count == 1)
+            if let timeout = calls.first?.1 {
+                #expect(timeout == expected)
+            }
+        }
+
+        do {
+            let deadline: TimeInterval = 300.1
+            var recovery = RecoveryAX()
+            let values: [TimeInterval] = [300, deadline]
+            var index = 0
+            var calls: [(AXUIElement, Float)] = []
+            recovery.now = {
+                let value = values[index]
+                index += 1
+                return value
+            }
+            recovery.setTimeout = { element, timeout in
+                calls.append((element, timeout))
+                return .success
+            }
+
+            var expired = false
+            do {
+                try recovery.configure(element, until: deadline)
+            } catch RecoveryAX.Failure.expired {
+                expired = true
+            } catch {
+                Issue.record("unexpected error")
+            }
+
+            #expect(expired)
+            #expect(calls.count == 1)
+        }
+    }
+
+    @Test
+    func microphoneRouteSnapshotDiagnosticFields() {
+        let neither = MicrophoneRouteSnapshot(
+            inputDeviceID: nil,
+            outputDeviceID: nil,
+            inputTransport: "none",
+            outputTransport: "none"
+        )
+        #expect(neither.diagnosticFields == "input_present=0 output_present=0 input_transport=none output_transport=none same_device_id=unknown")
+
+        let one = MicrophoneRouteSnapshot(
+            inputDeviceID: nil,
+            outputDeviceID: 535353,
+            inputTransport: "none",
+            outputTransport: "usb"
+        )
+        #expect(one.diagnosticFields == "input_present=0 output_present=1 input_transport=none output_transport=usb same_device_id=unknown")
+        #expect(!one.diagnosticFields.contains("535353"))
+
+        let same = MicrophoneRouteSnapshot(
+            inputDeviceID: 424242,
+            outputDeviceID: 424242,
+            inputTransport: "bluetooth",
+            outputTransport: "bluetooth"
+        )
+        #expect(same.diagnosticFields == "input_present=1 output_present=1 input_transport=bluetooth output_transport=bluetooth same_device_id=1")
+        #expect(!same.diagnosticFields.contains("424242"))
+
+        let different = MicrophoneRouteSnapshot(
+            inputDeviceID: 424242,
+            outputDeviceID: 535353,
+            inputTransport: "usb",
+            outputTransport: "bluetooth"
+        )
+        #expect(different.diagnosticFields == "input_present=1 output_present=1 input_transport=usb output_transport=bluetooth same_device_id=0")
+        #expect(!different.diagnosticFields.contains("424242"))
+        #expect(!different.diagnosticFields.contains("535353"))
+    }
+
+    @Test
+    func inputDiagnosticTraceUptimeMilliseconds() {
+        #expect(InputDiagnosticTrace.uptimeMilliseconds(-1) == 0)
+        #expect(InputDiagnosticTrace.uptimeMilliseconds(.nan) == 0)
+        #expect(InputDiagnosticTrace.uptimeMilliseconds(.infinity) == 0)
+        #expect(InputDiagnosticTrace.uptimeMilliseconds(-.infinity) == 0)
+        #expect(InputDiagnosticTrace.uptimeMilliseconds(0) == 0)
+        #expect(InputDiagnosticTrace.uptimeMilliseconds(1.5) == 1_500)
+        // Double rounds this cap up by one.
+        #expect(InputDiagnosticTrace.uptimeMilliseconds(1e18) == Int(Double(Int.max / 2)))
+    }
+
+    @Test
+    func displayCacheRecomputesAfterInterveningKey() {
+        let cache = DisplayCache<String, Int>()
+        var computes = 0
+
+        let firstA = cache.value(for: "a") {
+            computes += 1
+            return computes * 10
+        }
+        let secondA = cache.value(for: "a") {
+            computes += 1
+            return computes * 10
+        }
+        let b = cache.value(for: "b") {
+            computes += 1
+            return computes * 10
+        }
+        let thirdA = cache.value(for: "a") {
+            computes += 1
+            return computes * 10
+        }
+
+        #expect(firstA == 10)
+        #expect(secondA == 10)
+        #expect(b == 20)
+        #expect(thirdA == 30)
+        #expect(computes == 3)
+    }
+}
 #endif

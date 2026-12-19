@@ -303,14 +303,15 @@ import KoeBridgeCore
     func clear(history: inout TranscriptHistoryStore) {
         validUntil = .distantPast
         validatedIDs.removeAll()
+        history.clearAudioReferences(reason: "保存音声を削除しました")
+        let referenceSaveFailed = !history.problem.isEmpty
         let files: [URL]
         do { files = try wavFiles() }
         catch let error as POSIXError where error.code == .ENOENT { files = [] }
         catch { countsKnown = false; return }
-        var removedAll = true
-        for file in files where !remove(file) { removedAll = false }
-        if removedAll { history.clearAudioReferences(reason: "保存音声を削除しました") }
+        for file in files { _ = remove(file) }
         refreshCounts(files)
+        if referenceSaveFailed { countsKnown = false }
     }
 
     struct ReplaySource: Sendable {
