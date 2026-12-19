@@ -99,6 +99,8 @@ enum ApplicationRelauncher {
     private var statusItemObservations: [AnyCancellable] = []
     private var popoverMonitors: [Any] = []
     private var popoverActivationObserver: NSObjectProtocol?
+    private var popoverDismissal = PopoverDismissalPolicy()
+    private var popoverWatchdog: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         EngineDiagnostics.record = { DiagnosticLog.record($0) }
@@ -393,20 +395,42 @@ enum ApplicationRelauncher {
                   app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
             self?.statusPopover.performClose(nil)
         }
+        popoverWatchdog?.invalidate()
+        popoverDismissal.reset()
+        popoverWatchdog = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            guard let self, self.statusPopover.isShown else { return }
+            if self.popoverDismissal.evaluate(
+                pointer: NSEvent.mouseLocation,
+                mousePressed: NSEvent.pressedMouseButtons != 0,
+                buttonRect: self.statusButtonScreenRect(),
+                popoverFrame: self.statusPopover.contentViewController?.view.window?.frame,
+                hoverPanelFrame: self.historyHoverPanel.visibleFrame) {
+                self.statusPopover.performClose(nil)
+            }
+        }
+    }
+
+    private func statusButtonScreenRect() -> NSRect? {
+        guard let button = item.button, let statusWindow = button.window else { return nil }
+        return statusWindow.convertToScreen(button.convert(button.bounds, to: nil))
     }
 
     private func closePopoverIfOutside() {
-        guard statusPopover.isShown,
-              let window = statusPopover.contentViewController?.view.window else { return }
-        if let button = item.button, let statusWindow = button.window,
-           statusWindow.convertToScreen(button.convert(button.bounds, to: nil)).contains(NSEvent.mouseLocation) { return }
-        if !window.frame.contains(NSEvent.mouseLocation),
-           !historyHoverPanel.contains(NSEvent.mouseLocation) { statusPopover.performClose(nil) }
+        guard statusPopover.isShown else { return }
+        if PopoverDismissalPolicy.shouldCloseOnMouseDown(
+            at: NSEvent.mouseLocation, buttonRect: statusButtonScreenRect(),
+            popoverFrame: statusPopover.contentViewController?.view.window?.frame,
+            hoverPanelFrame: historyHoverPanel.visibleFrame) {
+            statusPopover.performClose(nil)
+        }
     }
 
     private func stopPopoverMonitors() {
         popoverMonitors.forEach { NSEvent.removeMonitor($0) }
         popoverMonitors.removeAll()
+        popoverWatchdog?.invalidate()
+        popoverWatchdog = nil
+        popoverDismissal.reset()
         if let observer = popoverActivationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             popoverActivationObserver = nil
