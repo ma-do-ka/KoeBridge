@@ -135,6 +135,10 @@ import KoeBridgeCore
                 }
                 return ids
             }
+        } catch let error as POSIXError where error.code == .ENOENT {
+            // The ledger parent does not exist yet: there is no ledger, and
+            // no WAV can survive under a missing parent. Empty ledger.
+            return []
         } catch {
             return nil
         }
