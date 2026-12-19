@@ -188,25 +188,6 @@ import KoeBridgeCore
         }
     }
 
-    private func pruneClearedIDs(_ ids: Set<UUID>) -> Set<UUID> {
-        do {
-            return try Self.withDirectory(directory) { dir in
-                var retained = ids
-                for id in ids {
-                    var info = stat()
-                    if fstatat(dir, id.uuidString + ".wav", &info, AT_SYMLINK_NOFOLLOW) < 0, errno == ENOENT {
-                        retained.remove(id)
-                    }
-                }
-                return retained
-            }
-        } catch let error as POSIXError where error.code == .ENOENT {
-            return []
-        } catch {
-            return ids
-        }
-    }
-
     private func clearClearedID(_ id: UUID) {
         guard var ids = loadClearedIDs(), ids.remove(id) != nil else { return }
         _ = persistClearedIDs(ids)
@@ -301,14 +282,9 @@ import KoeBridgeCore
                observedAttributes: Result<[FileAttributeKey: Any], Error>? = nil) -> Set<UUID> {
         validUntil = .distantPast
         guard canSweep(history) else { return [] }
-        guard var clearedIDs = loadClearedIDs() else {
-            countsKnown = false
-            validUntil = .distantPast
-            DiagnosticLog.record("retained_audio_sweep_held reason=cleared_ledger_unreadable")
-            return history.referencedAudioIDs
-        }
         var retryable: Set<UUID> = []
         let records = history.entries
+        let liveNames = Set(history.referencedAudioIDs.map { $0.uuidString + ".wav" })
         let files: [URL]
         do { files = try wavFiles() }
         catch let error as POSIXError where error.code == .ENOENT { files = [] }
@@ -317,12 +293,6 @@ import KoeBridgeCore
             DiagnosticLog.record("retained_audio_sweep_held reason=directory_unavailable")
             return history.referencedAudioIDs
         }
-        let pruned = pruneClearedIDs(clearedIDs)
-        if pruned != clearedIDs {
-            _ = persistClearedIDs(pruned)
-            clearedIDs = pruned
-        }
-        let liveNames = Set(history.referencedAudioIDs.subtracting(clearedIDs).map { $0.uuidString + ".wav" })
         // The spelling returned by the filesystem is significant, including
         // on case-insensitive volumes. Do not treat a live alias as an orphan.
         let folded = Set(liveNames.map { $0.lowercased() })
@@ -342,22 +312,6 @@ import KoeBridgeCore
                 continue
             }
             let file = url(for: record)
-            if clearedIDs.contains(record.id) {
-                do {
-                    _ = try Self.fileAttributes(file)
-                } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                    history.updateAudio(record.id, asset: nil, reason: "保存音声を削除しました")
-                    continue
-                } catch {
-                    // Removal below retains the reference if this is not safely removable.
-                }
-                if remove(file) {
-                    history.updateAudio(record.id, asset: nil, reason: "保存音声を削除しました")
-                } else {
-                    retryable.insert(record.id)
-                }
-                continue
-            }
             let attrs: [FileAttributeKey: Any]
             do {
                 if record.id == observedID, let observedAttributes { attrs = try observedAttributes.get() }
@@ -496,6 +450,15 @@ import KoeBridgeCore
         let retryable = sweep(history: &history)
         guard !retryable.contains(id) else { throw ReplayError.retryableRead }
         guard let record = history.entries.first(where: { $0.id == id }), let asset = record.audioAsset else {
+            throw ReplayError.unavailable
+        }
+        // A cleared id must never become readable again through a stale
+        // history copy. The ledger is the acquisition gate: sweep keeps
+        // reconciling the caller's history as-is, but issuance refuses any
+        // id a completed clear has recorded, and drops the stale reference.
+        guard let clearedIDs = loadClearedIDs() else { throw ReplayError.retryableRead }
+        if clearedIDs.contains(id) {
+            history.updateAudio(id, asset: nil, reason: "保存音声を削除しました")
             throw ReplayError.unavailable
         }
         return ReplaySource(id: id, asset: asset, file: url(for: record), readData: readData)
