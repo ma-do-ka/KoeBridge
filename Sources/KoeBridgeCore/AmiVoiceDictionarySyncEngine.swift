@@ -866,7 +866,7 @@ public actor AmiVoiceDictionarySyncEngine {
                 )
             }
 
-            let generationByID = Dictionary(uniqueKeysWithValues: preparation.pairs.map { ($0.entry.id, $0.engineState.generation) })
+            let sentByID = Dictionary(uniqueKeysWithValues: preparation.pairs.map { ($0.entry.id, $0) })
             let nonParticipatingGenerationByID = Dictionary(uniqueKeysWithValues: rows.compactMap { row -> (UUID, UInt64)? in
                 guard let engineState = row.engineState(for: key),
                       !engineState.state.participatesInSnapshot else { return nil }
@@ -951,9 +951,13 @@ public actor AmiVoiceDictionarySyncEngine {
                 let finishedAt = now()
                 for index in rows.indices {
                     guard let currentState = rows[index].engineState(for: key) else { continue }
-                    if let generation = generationByID[rows[index].id],
-                       currentState.generation == generation,
-                       currentState.state.participatesInSnapshot {
+                    // A removed and recreated row can share the old ID and
+                    // generation. Only a payload actually sent can be acknowledged.
+                    if let sent = sentByID[rows[index].id],
+                       currentState.generation == sent.engineState.generation,
+                       currentState.state.participatesInSnapshot,
+                       let currentPayload = try? AmiVoiceDictionaryValidator.payload(for: rows[index], engine: key.engine),
+                       currentPayload == sent.payload {
                         rows[index].updateEngineState(for: key) { engineState in
                             engineState.state = .autoSynced
                             engineState.dirty = false

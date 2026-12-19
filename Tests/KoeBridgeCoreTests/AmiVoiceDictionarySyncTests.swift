@@ -324,6 +324,38 @@ struct AmiVoiceDictionarySyncTests {
         #expect(!id16.rawValue.hasPrefix("__"))
     }
 
+    @Test func successCannotAcknowledgeRecreatedRowWithDifferentPayload() async throws {
+        let suite = "KoeBridge.RecreatedRevision." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AmiVoiceDictionarySyncStore(defaults: defaults)
+        let transport = MockAmiVoiceDictionaryTransport()
+        let engine = AmiVoiceDictionarySyncEngine(store: store, transport: transport, apiKeyProvider: { "fixture" })
+        let key = AmiVoiceDictionaryProfileKey(engine: .e2eJapaneseGeneral, samplingRate: .rate16k)
+        let id = UUID()
+        let first = AmiVoiceDictionaryEntry(id: id, written: "First")
+        #expect(await engine.upsertEntry(first, for: key, state: .readyToSync))
+        await engine.setAutomaticSyncEnabled(true)
+        transport.replaceHandler = { payloads in
+            let old = try #require(store.loadEntries().first)
+            try #require(store.removeVocabularyEntries([id]))
+            let new = AmiVoiceDictionaryEntry(id: id, written: "Second", engineStates: old.engineStates)
+            try #require(store.saveEntries([new]))
+            return payloads
+        }
+        #expect(await engine.syncNow(for: key).kind == .success)
+        let state = store.loadEntries().first?.engineState(for: key)
+        #expect(state?.state == .readyToSync)
+        #expect(state?.dirty == true)
+        #expect(state?.lastSyncedAt == nil)
+        #expect(transport.calls.count == 1)
+        transport.replaceHandler = nil
+        #expect(await engine.syncNow(for: key, trigger: .retry).kind == .success)
+        #expect(transport.calls.count == 2)
+        #expect(transport.calls.last?.payloads.map(\.written) == ["Second"])
+        #expect(store.loadEntries().first?.engineState(for: key)?.state == .autoSynced)
+    }
+
     @Test func serverValidationRejectionQuarantinesOnlyBadEntryAndResyncsRest() async throws {
         let suite = "KoeBridge.AmiVoiceSync." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
