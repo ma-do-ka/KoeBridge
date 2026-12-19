@@ -200,6 +200,28 @@ struct MicrophoneRecoveryTests {
         #expect(probe.sample(now: { probe.began + 0.5 }) == nil)
     }
 
+    @Test func postCleanupObservationDoesNotStartWhenCancelledDuringTeardownWait() throws {
+        let rig = Rig(.none)
+        let lifetime = rig.lifetime
+        let lease = try #require(lifetime.acquire())
+        let cancelled = CleanupCancellationFlag()
+        let probe = MicrophoneCapture.CleanupObservation(
+            lifetime: lifetime,
+            lease: lease,
+            node: rig.devices[0].node,
+            capture: UUID(),
+            cancellationFlag: cancelled
+        )
+
+        #expect(lifetime.beginCleanup(lease))
+        lifetime.finishCleanup(lease, evidence: .init(stopped: true, hadTap: false))
+
+        // Models cancellation arriving while failed-start teardown is awaiting
+        // lifecycleQueue completion, before the catch path can schedule polling.
+        cancelled.cancel()
+        #expect(probe.sample(now: { probe.began }) == nil)
+    }
+
     @MainActor private final class CleanupLog {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         var consent = InputDiagnosticConsent(enabled: true)
