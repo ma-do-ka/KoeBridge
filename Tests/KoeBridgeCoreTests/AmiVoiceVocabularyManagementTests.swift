@@ -79,9 +79,9 @@ struct AmiVoiceVocabularyManagementTests {
             let added = await engine.upsertEntry(.init(written: "Fixture"), for: key, state: .readyToSync)
             try #require(added)
             await engine.setAutomaticSyncEnabled(true)
-            transport.replaceHandler = { _ in
+            transport.replaceHandler = { payloads in
                 defaults.dropped = AmiVoiceDictionarySyncStore.profilesKey
-                return ["result": "ok"]
+                return payloads
             }
             _ = await engine.syncNow(for: key)
             #expect(Bool(true))
