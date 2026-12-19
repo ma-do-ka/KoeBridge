@@ -101,6 +101,98 @@ import KoeBridgeCore
         directory.appendingPathComponent(record.id.uuidString + ".wav")
     }
 
+    private var clearedLedgerName: String {
+        directory.lastPathComponent + ".cleared.json"
+    }
+
+    private var clearedLedgerParent: URL {
+        directory.deletingLastPathComponent()
+    }
+
+    private func loadClearedIDs() -> Set<UUID>? {
+        do {
+            return try Self.withDirectory(clearedLedgerParent) { parent in
+                let fd = openat(parent, clearedLedgerName, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+                guard fd >= 0 else {
+                    if errno == ENOENT { return [] }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                defer { try? handle.close() }
+                var info = stat()
+                guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                      info.st_uid == geteuid(), info.st_nlink == 1 else {
+                    throw POSIXError(.EACCES)
+                }
+                let data = try handle.readToEnd() ?? Data()
+                let names = try JSONDecoder().decode([String].self, from: data)
+                var ids = Set<UUID>()
+                for name in names {
+                    guard let id = UUID(uuidString: name), id.uuidString == name else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    ids.insert(id)
+                }
+                return ids
+            }
+        } catch let error as POSIXError where error.code == .ENOENT {
+            // The ledger parent does not exist yet: there is no ledger, and
+            // no WAV can survive under a missing parent. Empty ledger.
+            return []
+        } catch {
+            return nil
+        }
+    }
+
+    @discardableResult
+    private func persistClearedIDs(_ ids: Set<UUID>) -> Bool {
+        do {
+            try Self.withDirectory(clearedLedgerParent) { parent in
+                var prior = stat()
+                if fstatat(parent, clearedLedgerName, &prior, AT_SYMLINK_NOFOLLOW) == 0 {
+                    guard prior.st_mode & S_IFMT == S_IFREG, prior.st_uid == geteuid(),
+                          prior.st_nlink == 1 else {
+                        throw POSIXError(.EACCES)
+                    }
+                    if ids.isEmpty {
+                        guard unlinkat(parent, clearedLedgerName, 0) == 0 || errno == ENOENT else {
+                            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                        }
+                        return
+                    }
+                } else {
+                    guard errno == ENOENT else {
+                        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                    }
+                    if ids.isEmpty { return }
+                }
+                let names = ids.map(\.uuidString).sorted()
+                let data = try JSONEncoder().encode(names)
+                let temporary = ".retained-cleared-" + UUID().uuidString + ".json"
+                let fd = openat(parent, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                                mode_t(0o600))
+                guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                defer { _ = unlinkat(parent, temporary, 0) }
+                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                guard fchmod(fd, 0o600) == 0 else { throw POSIXError(.EACCES) }
+                try handle.write(contentsOf: data)
+                try handle.synchronize()
+                try handle.close()
+                guard renameat(parent, temporary, parent, clearedLedgerName) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func clearClearedID(_ id: UUID) {
+        guard var ids = loadClearedIDs(), ids.remove(id) != nil else { return }
+        _ = persistClearedIDs(ids)
+    }
+
     @discardableResult
     func write(pcm: Data, record: TranscriptRecord, history: inout TranscriptHistoryStore,
                followingSweep: Bool = false) -> Bool {
@@ -113,6 +205,7 @@ import KoeBridgeCore
         do {
             let file = url(for: record)
             try writeWAV(PCM16WAV.encode(pcm), to: file)
+            clearClearedID(record.id)
             history.updateAudio(record.id, asset: .init(relativeFileName: file.lastPathComponent,
                 pcmByteCount: pcm.count, recordedAt: record.recordedAt,
                 expiresAt: record.recordedAt.addingTimeInterval(Self.lifetime)))
@@ -303,14 +396,37 @@ import KoeBridgeCore
     func clear(history: inout TranscriptHistoryStore) {
         validUntil = .distantPast
         validatedIDs.removeAll()
+        var targets = history.referencedAudioIDs
+        do {
+            targets.formUnion(try wavFiles().compactMap { file in
+                let name = file.lastPathComponent
+                guard name.hasSuffix(".wav") else { return nil }
+                return UUID(uuidString: String(name.dropLast(4)))
+            })
+        } catch {
+            // The reference-derived portion remains sufficient when enumeration is unavailable.
+        }
+        var ledgerFailed = false
+        if !targets.isEmpty {
+            if let existing = loadClearedIDs() {
+                if !persistClearedIDs(existing.union(targets)) {
+                    ledgerFailed = true
+                    DiagnosticLog.record("retained audio cleared ledger failed")
+                }
+            } else {
+                ledgerFailed = true
+                DiagnosticLog.record("retained audio cleared ledger failed")
+            }
+        }
+        history.clearAudioReferences(reason: "保存音声を削除しました")
+        let referenceSaveFailed = !history.problem.isEmpty
         let files: [URL]
         do { files = try wavFiles() }
         catch let error as POSIXError where error.code == .ENOENT { files = [] }
         catch { countsKnown = false; return }
-        var removedAll = true
-        for file in files where !remove(file) { removedAll = false }
-        if removedAll { history.clearAudioReferences(reason: "保存音声を削除しました") }
+        for file in files { _ = remove(file) }
         refreshCounts(files)
+        if referenceSaveFailed || ledgerFailed { countsKnown = false }
     }
 
     struct ReplaySource: Sendable {
@@ -334,6 +450,15 @@ import KoeBridgeCore
         let retryable = sweep(history: &history)
         guard !retryable.contains(id) else { throw ReplayError.retryableRead }
         guard let record = history.entries.first(where: { $0.id == id }), let asset = record.audioAsset else {
+            throw ReplayError.unavailable
+        }
+        // A cleared id must never become readable again through a stale
+        // history copy. The ledger is the acquisition gate: sweep keeps
+        // reconciling the caller's history as-is, but issuance refuses any
+        // id a completed clear has recorded, and drops the stale reference.
+        guard let clearedIDs = loadClearedIDs() else { throw ReplayError.retryableRead }
+        if clearedIDs.contains(id) {
+            history.updateAudio(id, asset: nil, reason: "保存音声を削除しました")
             throw ReplayError.unavailable
         }
         return ReplaySource(id: id, asset: asset, file: url(for: record), readData: readData)
