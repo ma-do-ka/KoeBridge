@@ -22,7 +22,7 @@ struct AmiVoiceVocabularyManagementTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let transport = MockAmiVoiceDictionaryTransport()
         transport.replaceHandler = { _ in
-            defaults.dropped = AmiVoiceDictionarySyncStore.profilesKey
+            _ = defaults.synchronize()
             throw AmiVoiceDictionaryTransportError.unclassified
         }
         let profileID = try #require(AmiVoiceProfileID("kb_fixture"))
