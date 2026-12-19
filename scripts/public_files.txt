@@ -381,6 +381,7 @@ Tests/KoeBridgeTests/MeetingSessionTests.swift
 Tests/KoeBridgeTests/MicrophoneNoticeBindingTests.swift
 Tests/KoeBridgeTests/MicrophoneRecoveryTests.swift
 Tests/KoeBridgeTests/ModeAInjectionTests.swift
+Tests/KoeBridgeTests/ModeAPipelineTests.swift
 Tests/KoeBridgeTests/ModeAStageHashTests.swift
 Tests/KoeBridgeTests/OutputVolumeGuardTests.swift
 Tests/KoeBridgeTests/RetainedAudioStoreTests.swift

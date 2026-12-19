@@ -1544,6 +1544,9 @@ import KoeBridgeEngines
     }
 
     func prepareRecognizer(_ take: DictationTake) async throws -> RecognitionMode {
+        #if DEBUG
+        if syntheticPipeline?.id == take.id { return .gemini }
+        #endif
         var actual = take.preferred
         switch take.preferred {
         case .gemini:
@@ -1911,12 +1914,49 @@ import KoeBridgeEngines
         }
     }
 
+    #if DEBUG
+    struct SyntheticPipeline {
+        let id: UUID
+        let finish: () throws -> String
+        let rescue: () -> String
+        let review: (String) -> String
+        let process: (String) -> String
+        let insert: (String) -> Void
+    }
+
+    private var syntheticPipeline: SyntheticPipeline?
+
+    // One isolated controller per fixture. Keep the hooks installed through
+    // the asynchronous post-processing and ordered delivery workers.
+    func transmitForTesting(_ stream: AsyncStream<CapturePacket>, take: DictationTake,
+                            pipeline: SyntheticPipeline) async {
+        precondition(pipeline.id == take.id && syntheticPipeline == nil && inFlight.isEmpty)
+        guard finished.begin(take.id) else { preconditionFailure("Fixture queue unavailable") }
+        syntheticPipeline = pipeline
+        defer { syntheticPipeline = nil }
+        inFlight[take.id] = take
+        await transmit(stream, take: take)
+        await take.postProcessTask?.value
+        await deliveryWorker?.value
+    }
+    #endif
+
     private func transmit(_ stream: AsyncStream<CapturePacket>, take: DictationTake) async {
         do {
             let mode = try await prepareRecognizer(take)
             let result: String
             switch mode {
             case .gemini:
+                #if DEBUG
+                if let pipeline = syntheticPipeline, pipeline.id == take.id {
+                    result = try await take.transcribeLive(stream, send: { _ in },
+                        finish: { try pipeline.finish() }, rescue: {
+                            take.fellBackToApple = true
+                            return pipeline.rescue()
+                        })
+                    break
+                }
+                #endif
                 guard let remote = take.cloud else { throw AppError.connectionLost }
                 result = try await take.transcribeLive(
                     stream,
@@ -2029,8 +2069,13 @@ import KoeBridgeEngines
                 if self.active == nil { self.status = "追加チェック中。次の録音は開始できます" }
             }
             guard !take.finished, !Task.isCancelled else { return }
-            take.inputDiagnostics?.sample(.reviewed, output)
-            resolve(take, text: output, reason: nil)
+            #if DEBUG
+            let reviewed = syntheticPipeline.flatMap { $0.id == take.id ? $0.review(output) : nil } ?? output
+            #else
+            let reviewed = output
+            #endif
+            take.inputDiagnostics?.sample(.reviewed, reviewed)
+            resolve(take, text: reviewed, reason: nil)
         } catch {
             guard !take.finished, !Task.isCancelled else { return }
             DiagnosticLog.record("recognition failure; category=\(Self.failureCategory(error))")
@@ -2070,10 +2115,19 @@ import KoeBridgeEngines
                 guard let self, let take, !take.finished else { return }
                 var output = original
                 do {
-                    let budget = TranscriptReviewDeadline.available(stoppedAt: take.stoppingAt, now: Date())
-                    guard budget > 0, let key = KeychainStore.loadForUse() else { throw AppError.noKey }
-                    let result = try await GeminiTextTransformer.postProcess(
-                        text: original, mode: take.postProcessMode, apiKey: key, timeout: budget)
+                    let result: GeminiTextTransformer.Result
+                    response: do {
+                        #if DEBUG
+                        if let pipeline = self.syntheticPipeline, pipeline.id == take.id {
+                            result = .init(text: pipeline.process(original), usage: nil)
+                            break response
+                        }
+                        #endif
+                        let budget = TranscriptReviewDeadline.available(stoppedAt: take.stoppingAt, now: Date())
+                        guard budget > 0, let key = KeychainStore.loadForUse() else { throw AppError.noKey }
+                        result = try await GeminiTextTransformer.postProcess(
+                            text: original, mode: take.postProcessMode, apiKey: key, timeout: budget)
+                    }
                     guard !take.finished, !Task.isCancelled else { return }
                     let adoption = PostProcessingPolicy.adoption(original: original, processed: result.text)
                     output = adoption.text
@@ -2261,6 +2315,9 @@ import KoeBridgeEngines
                                                   requiresReview: take.review?.status == .needsReview,
                                                   acousticReviewRequired: take.acousticReviewRequired,
                                                   shouldPaste: take.shouldPaste) {
+            #if DEBUG
+            if syntheticPipeline?.id == id { return } // Never copy a held fixture.
+            #endif
             outcome = skipped
             if take.acousticReviewRequired, !take.automaticDeliverySuppressed,
                take.shouldPaste, skipped.delivery == .reviewRequired, !text.isEmpty {
@@ -2281,6 +2338,13 @@ import KoeBridgeEngines
         } else {
             deliveringTakeID = id
             take.inputDiagnostics?.sample(.delivered, text)
+            #if DEBUG
+            if let pipeline = syntheticPipeline, pipeline.id == id {
+                pipeline.insert(text)
+                deliveringTakeID = nil
+                return
+            }
+            #endif
             let report = await postingGate.post(.dictation(text), from: .take(take), finalize: { report in
                 if let receipt = report.receipt, receipt.proof.retainsContentEvidence {
                     self.postingGate.lastDeliveryAnchor = LastDeliveryAnchor(receipt: receipt, sourceRecordID: recordID)
