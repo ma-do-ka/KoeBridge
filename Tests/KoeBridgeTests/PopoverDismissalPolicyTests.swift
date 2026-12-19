@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import KoeBridgeCore
+import KoeBridgeCore
 
 struct PopoverDismissalPolicyTests {
     private let button = NSRect(x: 1000, y: 880, width: 40, height: 24)
