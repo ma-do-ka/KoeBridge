@@ -99,6 +99,8 @@ enum ApplicationRelauncher {
     private var statusItemObservations: [AnyCancellable] = []
     private var popoverMonitors: [Any] = []
     private var popoverActivationObserver: NSObjectProtocol?
+    private var popoverDismissal = PopoverDismissalPolicy()
+    private var popoverWatchdog: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         EngineDiagnostics.record = { DiagnosticLog.record($0) }
@@ -370,8 +372,8 @@ enum ApplicationRelauncher {
         // No activation: capture must still see the original editor in App X.
         stopPopoverMonitors()
         let mouseMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: mouseMask, handler: { [weak self] _ in
-            self?.closePopoverIfOutside()
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: mouseMask, handler: { [weak self] event in
+            self?.closePopoverIfOutside(at: KoeBridgeAppDelegate.screenLocation(of: event))
         }) { popoverMonitors.append(monitor) }
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: mouseMask.union(.keyDown), handler: { [weak self] event in
             guard let self else { return event }
@@ -379,7 +381,7 @@ enum ApplicationRelauncher {
                 self.statusPopover.performClose(nil)
                 return nil
             }
-            if event.type != .keyDown { self.closePopoverIfOutside() }
+            if event.type != .keyDown { self.closePopoverIfOutside(at: KoeBridgeAppDelegate.screenLocation(of: event)) }
             return event
         }) { popoverMonitors.append(monitor) }
         // Global key monitoring also handles Esc while App X remains key.
@@ -393,20 +395,63 @@ enum ApplicationRelauncher {
                   app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
             self?.statusPopover.performClose(nil)
         }
+        popoverWatchdog?.invalidate()
+        popoverDismissal.reset()
+        popoverWatchdog = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.statusPopover.isShown else { return }
+                if self.popoverDismissal.evaluate(
+                    pointer: NSEvent.mouseLocation,
+                    mousePressed: NSEvent.pressedMouseButtons != 0,
+                    buttonRect: self.statusButtonScreenRect(),
+                    popoverFrame: self.statusPopover.contentViewController?.view.window?.frame,
+                    hoverPanelFrame: self.historyHoverPanel.visibleFrame) {
+                    self.statusPopover.performClose(nil)
+                }
+            }
+        }
     }
 
-    private func closePopoverIfOutside() {
-        guard statusPopover.isShown,
-              let window = statusPopover.contentViewController?.view.window else { return }
-        if let button = item.button, let statusWindow = button.window,
-           statusWindow.convertToScreen(button.convert(button.bounds, to: nil)).contains(NSEvent.mouseLocation) { return }
-        if !window.frame.contains(NSEvent.mouseLocation),
-           !historyHoverPanel.contains(NSEvent.mouseLocation) { statusPopover.performClose(nil) }
+    private func statusButtonScreenRect() -> NSRect? {
+        guard let button = item.button, let statusWindow = button.window else { return nil }
+        return statusWindow.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
+    /// The screen location carried by a mouse event itself. A global
+    /// monitor's event has no window and its `locationInWindow` is
+    /// already in screen coordinates; a local monitor's event carries
+    /// window coordinates, converted here. `NSEvent.mouseLocation` must
+    /// not decide where a press began: it reports where the pointer is
+    /// when the handler runs, which already differs from the press
+    /// origin if event delivery was delayed and the pointer crossed a
+    /// region boundary in between.
+    static func screenLocation(of event: NSEvent) -> NSPoint {
+        guard let window = event.window else { return event.locationInWindow }
+        return window.convertToScreen(NSRect(origin: event.locationInWindow, size: .zero)).origin
+    }
+
+    private func closePopoverIfOutside(at point: NSPoint) {
+        guard statusPopover.isShown else { return }
+        if PopoverDismissalPolicy.shouldCloseOnMouseDown(
+            at: point, buttonRect: statusButtonScreenRect(),
+            popoverFrame: statusPopover.contentViewController?.view.window?.frame,
+            hoverPanelFrame: historyHoverPanel.visibleFrame) {
+            statusPopover.performClose(nil)
+        } else {
+            // The monitors saw this press begin inside a keep-open region;
+            // tell the watchdog, which polls button state and cannot see
+            // where a press began, so a drag out of the region before its
+            // first tick is not misjudged as an outside press.
+            popoverDismissal.notePressBeganInside()
+        }
     }
 
     private func stopPopoverMonitors() {
         popoverMonitors.forEach { NSEvent.removeMonitor($0) }
         popoverMonitors.removeAll()
+        popoverWatchdog?.invalidate()
+        popoverWatchdog = nil
+        popoverDismissal.reset()
         if let observer = popoverActivationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             popoverActivationObserver = nil
