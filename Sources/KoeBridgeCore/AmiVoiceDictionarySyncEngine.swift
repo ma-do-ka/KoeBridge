@@ -1362,10 +1362,8 @@ public actor AmiVoiceDictionarySyncEngine {
         updated.lastErrorClass = .unknown
         updated.manualIssueCode = issue.rawValue
         updated.backoffUntil = nil
-        guard updateProfile(updated) else {
-            recordStoreFailure(profile: profile, key: key)
-            return AmiVoiceDictionarySyncOutcome(kind: .storeFailure, profileKey: key, timestamp: now())
-        }
+        // DIAG-SRC-B: hold() updateProfile save skipped entirely
+        _ = updated
         notifyStatus(key)
         return AmiVoiceDictionarySyncOutcome(kind: .temporaryFailure, profileKey: key, timestamp: now())
     }
