@@ -18,7 +18,7 @@ private final class VocabularyWriteFixture: UserDefaults, @unchecked Sendable {
 struct AmiVoiceVocabularyManagementTests {
     @Test func droppedManualHoldRetainsInterruptionAcrossReopen() async throws {
         let suite = "KoeBridge.HoldReadback." + UUID().uuidString
-        let defaults = try #require(VocabularyWriteFixture(suiteName: suite))
+        let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let transport = MockAmiVoiceDictionaryTransport()
         transport.replaceHandler = { _ in
