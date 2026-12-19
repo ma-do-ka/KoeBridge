@@ -383,8 +383,6 @@ Tests/KoeBridgeTests/MicrophoneNoticeBindingTests.swift
 Tests/KoeBridgeTests/MicrophoneRecoveryTests.swift
 Tests/KoeBridgeTests/ModeAInjectionTests.swift
 Tests/KoeBridgeTests/OutputVolumeGuardTests.swift
-Tests/KoeBridgeTests/PopoverDismissalPolicyTests.swift
-Tests/KoeBridgeTests/PopoverDismissalWiringTests.swift
 Tests/KoeBridgeTests/RetainedAudioStoreTests.swift
 Tests/KoeBridgeTests/ShortcutConflictTests.swift
 Tests/KoeBridgeTests/TakeStreamingContextTests.swift
