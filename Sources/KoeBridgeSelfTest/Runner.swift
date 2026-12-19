@@ -104,6 +104,7 @@ struct KoeBridgeSelfTest {
         await run("PopoverDismissalPolicyTests.pointerMovementWithoutPressNeverCloses", { PopoverDismissalPolicyTests().pointerMovementWithoutPressNeverCloses() })
         await run("PopoverDismissalPolicyTests.freshPressOutsideClosesWhenFramesAreMissing", { PopoverDismissalPolicyTests().freshPressOutsideClosesWhenFramesAreMissing() })
         await run("PopoverDismissalPolicyTests.heldPressOutsideFiresOnlyOnce", { PopoverDismissalPolicyTests().heldPressOutsideFiresOnlyOnce() })
+        await run("PopoverDismissalPolicyTests.monitorNotedInsidePressDraggedOutBeforeFirstTickStaysOpen", { PopoverDismissalPolicyTests().monitorNotedInsidePressDraggedOutBeforeFirstTickStaysOpen() })
         await run("OverlayFeedbackTests.unconfirmedSubmissionHasDistinctVisibleFeedback", { OverlayFeedbackTests().unconfirmedSubmissionHasDistinctVisibleFeedback() })
         await run("OverlayFeedbackTests.feedbackDoesNotClaimDestinationAcceptedText", { OverlayFeedbackTests().feedbackDoesNotClaimDestinationAcceptedText() })
         await run("OverlayFeedbackTests.blockedHeldAndFailedKeepTheirMessages", { OverlayFeedbackTests().blockedHeldAndFailedKeepTheirMessages() })

@@ -60,4 +60,17 @@ struct PopoverDismissalPolicyTests {
         check(!policy.evaluate(pointer: outside, mousePressed: true,
                                buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
     }
+
+    func monitorNotedInsidePressDraggedOutBeforeFirstTickStaysOpen() {
+        var policy = PopoverDismissalPolicy()
+        policy.notePressBeganInside()
+        check(!policy.evaluate(pointer: outside, mousePressed: true,
+                               buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+        check(!policy.evaluate(pointer: outside, mousePressed: true,
+                               buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+        check(!policy.evaluate(pointer: outside, mousePressed: false,
+                               buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+        check(policy.evaluate(pointer: outside, mousePressed: true,
+                              buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+    }
 }

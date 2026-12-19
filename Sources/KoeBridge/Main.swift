@@ -424,6 +424,12 @@ enum ApplicationRelauncher {
             popoverFrame: statusPopover.contentViewController?.view.window?.frame,
             hoverPanelFrame: historyHoverPanel.visibleFrame) {
             statusPopover.performClose(nil)
+        } else {
+            // The monitors saw this press begin inside a keep-open region;
+            // tell the watchdog, which polls button state and cannot see
+            // where a press began, so a drag out of the region before its
+            // first tick is not misjudged as an outside press.
+            popoverDismissal.notePressBeganInside()
         }
     }
 

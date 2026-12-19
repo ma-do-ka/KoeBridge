@@ -256,8 +256,8 @@ Sources/KoeBridgeSelfTest/ModifierToggleDetectorTests.swift
 Sources/KoeBridgeSelfTest/OrderedResultBufferTests.swift
 Sources/KoeBridgeSelfTest/OverlayFeedbackTests.swift
 Sources/KoeBridgeSelfTest/PermissionSetupPolicyTests.swift
-Sources/KoeBridgeSelfTest/PopoverDismissalPolicyTests.swift
 Sources/KoeBridgeSelfTest/PersistenceRecoveryTests.swift
+Sources/KoeBridgeSelfTest/PopoverDismissalPolicyTests.swift
 Sources/KoeBridgeSelfTest/PostProcessingTests.swift
 Sources/KoeBridgeSelfTest/ProtectedAppsTests.swift
 Sources/KoeBridgeSelfTest/RecentHistoryMenuSelfTests.swift

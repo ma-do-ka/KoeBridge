@@ -171,4 +171,41 @@ struct PopoverDismissalPolicyTests {
                                      buttonRect: button, popoverFrame: popover, hoverPanelFrame: nil)
         #expect(closes)
     }
+
+    /// Regression for CHECK r1 I-01: the press begins inside the visible
+    /// hover panel and is dragged outside BEFORE the watchdog's first
+    /// observing tick. The monitor saw the press begin inside and noted
+    /// it, so the watchdog — whose first observation is already outside —
+    /// must not close.
+    @Test func monitorNotedInsidePressDraggedOutBeforeFirstTickStaysOpen() {
+        var policy = PopoverDismissalPolicy()
+        policy.notePressBeganInside()
+        let firstTick = policy.evaluate(pointer: outside, mousePressed: true,
+                                        buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!firstTick)
+        let stillHeld = policy.evaluate(pointer: outside, mousePressed: true,
+                                        buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!stillHeld)
+        let released = policy.evaluate(pointer: outside, mousePressed: false,
+                                       buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!released)
+        #expect(!policy.pressInProgress)
+        let next = policy.evaluate(pointer: outside, mousePressed: true,
+                                   buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(next)
+    }
+
+    /// The monitor note latches only the current press: once the press is
+    /// released, the watchdog judges the next press by its own first
+    /// observation again.
+    @Test func monitorNoteDoesNotProtectLaterOutsidePress() {
+        var policy = PopoverDismissalPolicy()
+        policy.notePressBeganInside()
+        let released = policy.evaluate(pointer: NSPoint(x: 600, y: 600), mousePressed: false,
+                                       buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!released)
+        let next = policy.evaluate(pointer: outside, mousePressed: true,
+                                   buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(next)
+    }
 }

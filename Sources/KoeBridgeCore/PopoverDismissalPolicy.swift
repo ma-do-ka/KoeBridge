@@ -54,6 +54,27 @@ public struct PopoverDismissalPolicy {
         return !pressBeganInside
     }
 
+    /// Records a press that an event monitor observed beginning inside a
+    /// keep-open region. The watchdog polls button state and cannot see
+    /// where a press began: if a press starts inside (e.g. on the hover
+    /// panel) and is dragged outside before the watchdog's first tick,
+    /// the first observed position is already outside and the press would
+    /// be misjudged as an outside press. A monitor that did see the press
+    /// begin inside notes it here, and the watchdog then treats the press
+    /// as inside-started for its whole duration.
+    ///
+    /// Guarantee limit: the note covers only presses a monitor actually
+    /// observed. If the press event itself is lost (no monitor saw it)
+    /// and the pointer has already left the region by the watchdog's
+    /// first observing tick, the watchdog still judges by that first
+    /// observed position; likewise a release and a new press that both
+    /// fall inside one polling interval are indistinguishable from one
+    /// continuous press to the watchdog.
+    public mutating func notePressBeganInside() {
+        pressInProgress = true
+        pressBeganInside = true
+    }
+
     public mutating func reset() {
         pressInProgress = false
         pressBeganInside = false
