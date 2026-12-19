@@ -2,12 +2,23 @@ import Foundation
 import Testing
 @testable import KoeBridgeCore
 
+/// Indirection for the write-drop switch used mid-flight. The transport
+/// handler must not capture the UserDefaults fixture itself: on the CI
+/// toolchain the test process dies whenever a handler touches the
+/// UserDefaults instance (empirically bisected 2026-12-19, Track F).
+/// The handler flips the switch through this box instead, and the
+/// fixture's set override consults it.
+private final class VocabularyWriteDropSwitch: @unchecked Sendable {
+    var droppedKey: String?
+}
+
 private final class VocabularyWriteFixture: UserDefaults, @unchecked Sendable {
     var dropped: String?
+    var dropSwitch: VocabularyWriteDropSwitch?
     var corruptLearnedAfterEntries = false
 
     override func set(_ value: Any?, forKey defaultName: String) {
-        if defaultName == dropped { return }
+        if defaultName == dropped || defaultName == dropSwitch?.droppedKey { return }
         super.set(value, forKey: defaultName)
         if corruptLearnedAfterEntries && defaultName == AmiVoiceDictionarySyncStore.entriesKey {
             super.set("unreadable", forKey: "learnedTerms")
@@ -80,13 +91,15 @@ struct AmiVoiceVocabularyManagementTests {
             let added = await engine.upsertEntry(.init(written: "Fixture"), for: key, state: .readyToSync)
             try #require(added)
             await engine.setAutomaticSyncEnabled(true)
+            let dropSwitch = VocabularyWriteDropSwitch()
+            defaults.dropSwitch = dropSwitch
             transport.replaceHandler = { _ in
-                defaults.dropped = AmiVoiceDictionarySyncStore.profilesKey
+                dropSwitch.droppedKey = AmiVoiceDictionarySyncStore.profilesKey
                 throw failure
             }
             #expect(await engine.syncNow(for: key).kind == .storeFailure)
             let ticket = try #require(store.pendingReflection(key))
-            defaults.dropped = nil
+            dropSwitch.droppedKey = nil
             transport.replaceHandler = nil
             let reopened = AmiVoiceDictionarySyncStore(defaults: defaults)
             let next = AmiVoiceDictionarySyncEngine(
