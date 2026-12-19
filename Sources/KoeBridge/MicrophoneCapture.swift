@@ -109,19 +109,24 @@ final class MicrophoneCapture: @unchecked Sendable {
         let node: AVAudioNode?
         let capture: UUID
         let began = ProcessInfo.processInfo.systemUptime
+        private let cancelled: Atomic<Bool>
         private var count = 0
         private var lastSample: TimeInterval?
 
-        init(lifetime: EngineLifetime, lease: EngineLifetime.Lease, node: AVAudioNode?, capture: UUID) {
+        init(lifetime: EngineLifetime, lease: EngineLifetime.Lease, node: AVAudioNode?, capture: UUID,
+             cancelled: Atomic<Bool> = Atomic(false)) {
             self.lifetime = lifetime
             self.lease = lease
             self.node = node
             self.capture = capture
+            self.cancelled = cancelled
         }
 
         func sample(now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) -> String? {
             func eligible() -> Bool {
-                now() - began <= 5 && lifetime.canObserveReleasedLease(lease)
+                !cancelled.load(ordering: .acquiring)
+                    && now() - began <= 5
+                    && lifetime.canObserveReleasedLease(lease)
             }
             guard count < 10, eligible() else { return nil }
             if let lastSample, now() - lastSample < 0.25 { return nil }
@@ -144,8 +149,11 @@ final class MicrophoneCapture: @unchecked Sendable {
             let delay: DispatchTimeInterval = .milliseconds(count == 0 ? 0 : 400)
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [self] in
                 guard let line = sample() else { return }
+                // A cancellation may race the native reads in sample(). Do not
+                // enqueue a completed sample once cancellation has won the race.
+                guard !cancelled.load(ordering: .acquiring) else { return }
                 writer.enqueue(line)
-                if count < 10 { schedule(writer) }
+                if count < 10, !cancelled.load(ordering: .acquiring) { schedule(writer) }
             }
         }
     }
@@ -154,6 +162,7 @@ final class MicrophoneCapture: @unchecked Sendable {
     private var selectedTarget: MicrophoneSelectionTarget? // lifecycleQueue only
     private let volumeGuard: OutputVolumeGuard?
     private let volumeGuardOwner: UUID
+    private let cleanupObservationCancelled = Atomic(false)
     private let volumeGuardStopped = Atomic(false)
     private var volumeGuardLive: Bool {
         !volumeGuardStopped.load(ordering: .acquiring) && !startupGate.isStopped
@@ -381,6 +390,7 @@ final class MicrophoneCapture: @unchecked Sendable {
             } onCancel: { [self] in
                 // Immediate flag prevents a queued engine start from resurrecting
                 // a cancelled take. Teardown itself stays on the lifecycle lane.
+                cleanupObservationCancelled.store(true, ordering: .releasing)
                 stop(.cancelled) { _ in }
             }
         } catch {
@@ -390,8 +400,10 @@ final class MicrophoneCapture: @unchecked Sendable {
                     startupDiagnostics?.note(stage)
                 }
             }
-            await cancelAndWait()
-            if !(error is CancellationError), let microphoneEvidence {
+            await stopAndWait()
+            if !(error is CancellationError),
+               !cleanupObservationCancelled.load(ordering: .acquiring),
+               let microphoneEvidence {
                 pendingObservation?.schedule(microphoneEvidence)
             }
             pendingObservation = nil
@@ -499,6 +511,11 @@ final class MicrophoneCapture: @unchecked Sendable {
 
     /// Wait for failed-attempt teardown before creating another engine.
     func cancelAndWait() async {
+        cleanupObservationCancelled.store(true, ordering: .releasing)
+        await stopAndWait()
+    }
+
+    private func stopAndWait() async {
         invalidateVolumeGuard()
         startupDiagnostics?.note(.stopRequested)
         startupGate.stop(at: hardware.now())
@@ -1163,7 +1180,8 @@ final class MicrophoneCapture: @unchecked Sendable {
             let record: ((String) -> Void)? = microphoneEvidence.map { writer in { _ = writer.enqueue($0) } }
             recoveryDisposition = lifetime.finishCleanup(lease, evidence: cleanupEvidence, record: record)
             if !startupGate.didCommit, microphoneEvidence != nil {
-                pendingObservation = CleanupObservation(lifetime: lifetime, lease: lease, node: observedNode, capture: diagnosticID)
+                pendingObservation = CleanupObservation(lifetime: lifetime, lease: lease, node: observedNode,
+                                                        capture: diagnosticID, cancelled: cleanupObservationCancelled)
             }
         }
         startupDiagnostics?.end(.leaseRelease)
