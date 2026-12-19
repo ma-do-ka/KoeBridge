@@ -39,6 +39,7 @@ struct RecoveryAX {
         let status = AXUIElementCopyAttributeValue(element, name, &value)
         return Read(value: status == .success ? value : nil, status: status)
     }
+    var setAttribute: (AXUIElement, CFString, CFTypeRef) -> AXError = { AXUIElementSetAttributeValue($0, $1, $2) }
     var owner: (AXUIElement) -> pid_t? = { element in
         var pid: pid_t = 0
         return AXUIElementGetPid(element, &pid) == .success ? pid : nil
@@ -147,20 +148,42 @@ struct RecoveryAX {
             return equal
         }
         func focus(in windowElement: AXUIElement?) throws -> RecoveryAX.Read {
-            let first = try ax.read(app, kAXFocusedUIElementAttribute, until: limit)
-            if first.value != nil { return first }
-            guard first.status == .noValue || first.status == .attributeUnsupported || first.status == .success
-            else { return first }
-            if systemFocus {
-                let system = AXUIElementCreateSystemWide()
-                let sysRead = try ax.read(system, kAXFocusedUIElementAttribute, until: limit)
-                if sysRead.value != nil { return sysRead }
+            // The Chromium lazy-tree signature, mirrored from InsertionTarget:
+            // every focused-element read in the pass returned nothing with
+            // .noValue / .attributeUnsupported / .apiDisabled. A value, timeout,
+            // or hard error on any of them disqualifies the wake retry.
+            func lazilyFailed(_ read: RecoveryAX.Read) -> Bool {
+                read.value == nil && (read.status == .noValue || read.status == .attributeUnsupported || read.status == .apiDisabled)
             }
-            if let windowElement, !requireSameElement {
-                let winFocus = try ax.read(windowElement, kAXFocusedUIElementAttribute, until: limit)
-                if winFocus.value != nil { return winFocus }
+            func pass() throws -> (read: RecoveryAX.Read, lazyTree: Bool) {
+                var lazyTree = true
+                let first = try ax.read(app, kAXFocusedUIElementAttribute, until: limit)
+                lazyTree = lazyTree && lazilyFailed(first)
+                if first.value != nil { return (first, false) }
+                guard first.status == .noValue || first.status == .attributeUnsupported || first.status == .success || first.status == .apiDisabled
+                else { return (first, false) }
+                if systemFocus {
+                    let system = AXUIElementCreateSystemWide()
+                    let sysRead = try ax.read(system, kAXFocusedUIElementAttribute, until: limit)
+                    lazyTree = lazyTree && lazilyFailed(sysRead)
+                    if sysRead.value != nil { return (sysRead, false) }
+                }
+                if let windowElement, !requireSameElement {
+                    let winFocus = try ax.read(windowElement, kAXFocusedUIElementAttribute, until: limit)
+                    lazyTree = lazyTree && lazilyFailed(winFocus)
+                    if winFocus.value != nil { return (winFocus, false) }
+                }
+                return (first, lazyTree)
             }
-            return first
+            let firstPass = try pass()
+            guard firstPass.lazyTree, ax.now() < limit else { return firstPass.read }
+            // Set both wake opt-ins once per focus resolution and replay the
+            // same pass; a still-asleep tree stays fail-closed. The flags are
+            // intentionally left set so the tree stays awake.
+            _ = ax.setAttribute(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            _ = ax.setAttribute(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+            guard ax.now() < limit else { return firstPass.read }
+            return try pass().read
         }
         func resolveCandidate() throws -> (element: AXUIElement, sameElement: Bool, window: CFTypeRef)? {
             let samePID = ax.frontPID() == original.pid
