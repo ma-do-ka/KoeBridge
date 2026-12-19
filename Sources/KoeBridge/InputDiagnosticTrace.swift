@@ -51,11 +51,27 @@ import KoeBridgeCore
         uptime.isFinite ? Int(min(Double(Int.max / 2), max(0, uptime * 1_000))) : 0
     }
 
+    private var rescue: ModeAStageHash?
+
+    func beginRescue(audio: RescueAudioSummary, bytes: Int, dropped: Int) {
+        guard isCollecting else { return }
+        rescue = ModeAStageHash(audio: audio, bytes: bytes, dropped: dropped)
+    }
+
+    func sample(_ stage: ModeAStageHash.Stage, _ text: String) {
+        guard rescue != nil, isCollecting else { return }
+        rescue?.sample(stage, text)
+    }
+
+    func finishRescueIfNeeded() {
+        if rescue != nil { finish() }
+    }
+
     func finish() {
         guard !finished else { return }
         finished = true
         defer { buffer.discard() }
-        write({ buffer.renderedLines() }, consent)
+        write({ buffer.renderedLines() + (rescue?.lines(takeID: takeID) ?? []) }, consent)
     }
 
     static func milliseconds(since start: TimeInterval) -> Int {

@@ -829,7 +829,7 @@ import KoeBridgeEngines
         var recordSession: (() -> String) -> Void = { DiagnosticLog.record($0()) }
         var recordMicrophone: (() -> String) -> Void = { DiagnosticLog.recordMicrophoneEvidence($0()) }
         var captureTarget: ((InputDiagnosticTrace?) -> (target: InsertionTarget?, reason: String))?
-        var consumeAudio: ((AsyncStream<Data>) async -> String?)?
+        var consumeAudio: ((AsyncMapSequence<AsyncStream<CapturePacket>, Data>) async -> String?)?
         var shouldPaste: Bool?
         var preparationLaunched: ((Task<Void, Never>) -> Void)?
         var loadKeyForUse: (@MainActor (CredentialProvider) -> String?)?
@@ -1404,8 +1404,12 @@ import KoeBridgeEngines
         DiagnosticLog.record("mic permission ready; elapsed=\(String(format: "%.3f", Date().timeIntervalSince(beforePermission)))s")
         guard active === take, phase == .preparing, !take.finished else { return }
 
-        let (stream, continuation) = AsyncStream<Data>.makeStream(
-            of: Data.self, bufferingPolicy: .bufferingOldest(480))
+        if take.preferred == .gemini, take.inputDiagnostics?.isCollecting == true {
+            take.rescueAudio = RescueAudioSummary()
+        }
+        let producer = take.rescueAudio?.producer
+        let (stream, continuation) = AsyncStream<CapturePacket>.makeStream(
+            of: CapturePacket.self, bufferingPolicy: .bufferingOldest(480))
         take.continuation = continuation
         let integrity = take.audioIntegrity // thread-safe; do not cross actor isolation in audio callback
         let retryPolicy = MicrophoneStartupRetryPolicy()
@@ -1433,7 +1437,7 @@ import KoeBridgeEngines
                     microphoneWarmKeeper.suspend(reason: "take", handingTo: candidate)
                     let deadline = min(attemptBegan + timeout, preparationBegan + retryPolicy.totalTimeout)
                     try await candidate.start(deadline: deadline, onAudio: { [weak self, weak take] data in
-                        let delivery = continuation.yield(data)
+                        let delivery = continuation.yield(CapturePacket(pcm: data, producerSequence: producer?.next()))
                         if case .dropped = delivery {
                             integrity.markDropped()
                             Task { @MainActor [weak self, weak take] in
@@ -1489,7 +1493,7 @@ import KoeBridgeEngines
             take.worker = Task { [weak self, weak take] in
                 guard let self, let take, !take.finished, !Task.isCancelled else { return }
                 if let consumeAudio = self.preparation.consumeAudio {
-                    if let text = await consumeAudio(stream), take.captureDrainedCleanly, !Task.isCancelled {
+                    if let text = await consumeAudio(stream.map { $0.pcm }), take.captureDrainedCleanly, !Task.isCancelled {
                         self.resolve(take, text: text, reason: nil, postProcessed: true)
                     }
                 } else {
@@ -1726,9 +1730,12 @@ import KoeBridgeEngines
             DiagnosticLog.record("background finalization watchdog; id=\(take.id.uuidString.prefix(8))")
             if let original = take.postProcessOriginal {
                 DiagnosticLog.record("postprocess failed; delivering original")
+                take.inputDiagnostics?.sample(.postProcessed, original)
                 self.resolve(take, text: original, reason: nil, postProcessed: true)
             } else if let review = take.reviewSession {
-                self.resolve(take, text: review.expire(), reason: nil, postProcessed: true)
+                let expired = review.expire()
+                take.inputDiagnostics?.sample(.reviewed, expired)
+                self.resolve(take, text: expired, reason: nil, postProcessed: true)
             } else {
                 self.resolve(take, text: nil, reason: "認識処理が15秒以内に完了しませんでした")
             }
@@ -1740,6 +1747,7 @@ import KoeBridgeEngines
                 Task { @MainActor [weak self, weak take] in
                     self?.resumeMicrophoneWarm()
                     guard let self, let take, !take.finished else { return }
+                    take.rescueAudio?.captureLosses = capture.diagnosticLosses
                     let pcmBytes = capture.totalPCMBytes
                     let seconds = Double(pcmBytes) / 32_000
                     let peak = capture.sessionPeakAmplitude
@@ -1903,7 +1911,7 @@ import KoeBridgeEngines
         }
     }
 
-    private func transmit(_ stream: AsyncStream<Data>, take: DictationTake) async {
+    private func transmit(_ stream: AsyncStream<CapturePacket>, take: DictationTake) async {
         do {
             let mode = try await prepareRecognizer(take)
             let result: String
@@ -1933,7 +1941,8 @@ import KoeBridgeEngines
                 )
             case .local:
                 guard let recognizer = take.local else { throw AppError.connectionLost }
-                for await chunk in stream {
+                for await packet in stream {
+                    let chunk = packet.pcm
                     guard !take.finished, !Task.isCancelled else { return }
                     take.audioBackup.append(chunk)
                     try recognizer.appendPCM16(chunk)
@@ -1959,8 +1968,10 @@ import KoeBridgeEngines
                 take.commandCandidate = VoiceCommandMatcher.match(text: result, enabled: take.enabledVoiceCommands)
             }
             let adopted = take.adoptFinalText(result)
-            let original = take.commandCandidate == nil && take.transformSelection == nil && take.preferred == .gemini && take.style == .agent
-                ? AgentInstructionFormatting.format(adopted) : adopted
+            take.inputDiagnostics?.sample(.adopted, adopted)
+            let formatAgent = take.commandCandidate == nil && take.transformSelection == nil && take.preferred == .gemini && take.style == .agent
+            let original = formatAgent ? AgentInstructionFormatting.format(adopted) : adopted
+            if formatAgent { take.inputDiagnostics?.sample(.agentFormatted, original) }
             // R-03 案B-2: sentence work already ran ahead. The take-level
             // review still applies to the whole assembled raw text exactly as
             // before; only the post-process step is replaced by its finished
@@ -1989,7 +2000,9 @@ import KoeBridgeEngines
                         if self.active == nil { self.status = "追加チェック中。次の録音は開始できます" }
                     }
                     guard !take.finished, !Task.isCancelled else { return }
+                    take.inputDiagnostics?.sample(.reviewed, output)
                     if output == original, take.review?.status != .needsReview {
+                        take.inputDiagnostics?.sample(.postProcessed, sealed.processedText)
                         resolve(take, text: sealed.processedText, reason: nil, postProcessed: true)
                     } else {
                         // Review changed or held the text: continue exactly as
@@ -2016,6 +2029,7 @@ import KoeBridgeEngines
                 if self.active == nil { self.status = "追加チェック中。次の録音は開始できます" }
             }
             guard !take.finished, !Task.isCancelled else { return }
+            take.inputDiagnostics?.sample(.reviewed, output)
             resolve(take, text: output, reason: nil)
         } catch {
             guard !take.finished, !Task.isCancelled else { return }
@@ -2075,6 +2089,7 @@ import KoeBridgeEngines
                     guard !take.finished, !Task.isCancelled else { return }
                     DiagnosticLog.record("postprocess failed; delivering original")
                 }
+                take.inputDiagnostics?.sample(.postProcessed, output)
                 self.resolve(take, text: output, reason: reason, noInput: noInput, postProcessed: true)
             }
             return
@@ -2124,6 +2139,7 @@ import KoeBridgeEngines
         }
         let accepted = finished.finish(take.id, result: Completion(
             disposition: disposition, text: text, reason: reason, partial: isCommand ? "" : partial, noInput: noInput))
+        if !accepted { take.inputDiagnostics?.finishRescueIfNeeded() }
         // Persist now, even if an older delivery is awaiting its receipt. An
         // app exit must not discard a completed result waiting in the sender.
         var sweptAfterRemember = false
@@ -2264,6 +2280,7 @@ import KoeBridgeEngines
                     : (take.review?.status == .needsReview ? "review_required" : "automatic_input_disabled"))))
         } else {
             deliveringTakeID = id
+            take.inputDiagnostics?.sample(.delivered, text)
             let report = await postingGate.post(.dictation(text), from: .take(take), finalize: { report in
                 if let receipt = report.receipt, receipt.proof.retainsContentEvidence {
                     self.postingGate.lastDeliveryAnchor = LastDeliveryAnchor(receipt: receipt, sourceRecordID: recordID)

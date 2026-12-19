@@ -62,6 +62,7 @@ Sources/KoeBridge/MicrophoneNoticeBindings.swift
 Sources/KoeBridge/MicrophoneRouteSnapshot.swift
 Sources/KoeBridge/MicrophoneSettingsRow.swift
 Sources/KoeBridge/MicrophoneWarmKeeper.swift
+Sources/KoeBridge/ModeAStageHash.swift
 Sources/KoeBridge/MouseShortcutMonitor.swift
 Sources/KoeBridge/OutputVolumeGuard.swift
 Sources/KoeBridge/OutputVolumeHAL.swift
@@ -380,6 +381,7 @@ Tests/KoeBridgeTests/MeetingSessionTests.swift
 Tests/KoeBridgeTests/MicrophoneNoticeBindingTests.swift
 Tests/KoeBridgeTests/MicrophoneRecoveryTests.swift
 Tests/KoeBridgeTests/ModeAInjectionTests.swift
+Tests/KoeBridgeTests/ModeAStageHashTests.swift
 Tests/KoeBridgeTests/OutputVolumeGuardTests.swift
 Tests/KoeBridgeTests/RetainedAudioStoreTests.swift
 Tests/KoeBridgeTests/ShortcutConflictTests.swift

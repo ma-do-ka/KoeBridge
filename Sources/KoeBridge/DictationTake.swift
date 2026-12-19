@@ -96,7 +96,8 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     var settledUnconfirmedInputTargets: [TextInsertion.SettledUnconfirmedPredecessor] = []
     var targetCaptureReason = "not_attempted"
     var mic: MicrophoneCapture?
-    var continuation: AsyncStream<Data>.Continuation?
+    var continuation: AsyncStream<CapturePacket>.Continuation?
+    var rescueAudio: RescueAudioSummary?
     var startupTask: Task<Void, Never>?
     var worker: Task<Void, Never>?
     var permissionTask: Task<Void, Never>?
@@ -133,8 +134,8 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     var captureDrainedCleanly = false
     static let maximumRescueBytes = 50 * 32_000
 
-    func transcribeLive(
-        _ stream: AsyncStream<Data>,
+    func transcribeLive<Chunk: LivePCMChunk>(
+        _ stream: AsyncStream<Chunk>,
         cloudEngine: RecognitionMode = .gemini,
         budgetExceeded: (@MainActor () -> Bool)? = nil,
         send: (Data) async throws -> Void,
@@ -163,9 +164,11 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
         }
 
         var sendFailed = false
-        for await chunk in stream {
+        for await packet in stream {
+            let chunk = packet.pcm
             guard !finished, !Task.isCancelled else { throw CancellationError() }
             audioBackup.append(chunk)
+            rescueAudio?.retain(bytes: chunk.count, sequence: packet.producerSequence)
             if !sendFailed {
                 do { try await send(chunk) }
                 catch {
@@ -203,7 +206,11 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
             throw VoiceController.AppError.localRecoveryTooLong
         }
         DiagnosticLog.record("\(cloudEngine.rawValue) transmit failed; attempting Apple on-device recovery")
+        if cloudEngine == .gemini, let audio = rescueAudio {
+            inputDiagnostics?.beginRescue(audio: audio, bytes: audioBackup.count, dropped: audioIntegrity.droppedChunks)
+        }
         let text = try await rescue()
+        inputDiagnostics?.sample(.appleRaw, text)
         successfulEngine = .local
         return text
     }
