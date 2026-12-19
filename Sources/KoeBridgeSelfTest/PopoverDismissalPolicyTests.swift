@@ -73,4 +73,25 @@ struct PopoverDismissalPolicyTests {
         check(policy.evaluate(pointer: outside, mousePressed: true,
                               buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
     }
+
+    func monitorJudgesByEventLocationWhenPointerMovedOutsideBeforeHandling() {
+        var policy = PopoverDismissalPolicy()
+        check(!PopoverDismissalPolicy.shouldCloseOnMouseDown(
+            at: NSPoint(x: 600, y: 600), buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+        check(PopoverDismissalPolicy.shouldCloseOnMouseDown(
+            at: outside, buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+        policy.notePressBeganInside()
+        check(!policy.evaluate(pointer: outside, mousePressed: true,
+                               buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+    }
+
+    func monitorJudgesByEventLocationWhenPointerMovedInsideBeforeHandling() {
+        var policy = PopoverDismissalPolicy()
+        check(PopoverDismissalPolicy.shouldCloseOnMouseDown(
+            at: outside, buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+        check(!PopoverDismissalPolicy.shouldCloseOnMouseDown(
+            at: NSPoint(x: 600, y: 600), buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+        check(policy.evaluate(pointer: outside, mousePressed: true,
+                              buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover))
+    }
 }

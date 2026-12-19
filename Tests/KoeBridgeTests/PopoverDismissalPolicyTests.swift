@@ -208,4 +208,46 @@ struct PopoverDismissalPolicyTests {
                                    buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
         #expect(next)
     }
+
+    /// Regression for CHECK r2 I-01 (forward direction): the press begins
+    /// inside the hover panel, but by the time the monitor handler runs,
+    /// the pointer has already moved outside. Judged by the event's own
+    /// location the press is inside-started: no close, the press is
+    /// noted, and the watchdog does not close it while held. Judged by
+    /// the current location (the pre-r3 wiring) it would have closed.
+    @Test func monitorJudgesByEventLocationWhenPointerMovedOutsideBeforeHandling() {
+        let eventLocation = NSPoint(x: 600, y: 600)
+        var policy = PopoverDismissalPolicy()
+        let closesAtEventLocation = PopoverDismissalPolicy.shouldCloseOnMouseDown(
+            at: eventLocation, buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!closesAtEventLocation)
+        let closesAtCurrentLocation = PopoverDismissalPolicy.shouldCloseOnMouseDown(
+            at: outside, buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(closesAtCurrentLocation)
+        policy.notePressBeganInside()
+        let tick = policy.evaluate(pointer: outside, mousePressed: true,
+                                   buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!tick)
+    }
+
+    /// Regression for CHECK r2 I-01 (reverse direction): the press begins
+    /// outside, but the handler runs while the pointer is inside a
+    /// keep-open region. Judged by the event's own location the press
+    /// closes and no inside note is recorded, so the watchdog is not
+    /// suppressed by this press. Judged by the current location (the
+    /// pre-r3 wiring) it would not have closed and would have noted the
+    /// press as inside-started.
+    @Test func monitorJudgesByEventLocationWhenPointerMovedInsideBeforeHandling() {
+        let currentLocation = NSPoint(x: 600, y: 600)
+        var policy = PopoverDismissalPolicy()
+        let closesAtEventLocation = PopoverDismissalPolicy.shouldCloseOnMouseDown(
+            at: outside, buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(closesAtEventLocation)
+        let closesAtCurrentLocation = PopoverDismissalPolicy.shouldCloseOnMouseDown(
+            at: currentLocation, buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(!closesAtCurrentLocation)
+        let tick = policy.evaluate(pointer: outside, mousePressed: true,
+                                   buttonRect: button, popoverFrame: popover, hoverPanelFrame: hover)
+        #expect(tick)
+    }
 }
