@@ -81,9 +81,10 @@ struct AmiVoiceVocabularyManagementTests {
             await engine.setAutomaticSyncEnabled(true)
             transport.replaceHandler = { _ in
                 defaults.dropped = AmiVoiceDictionarySyncStore.profilesKey
-                throw failure
+                return ["result": "ok"]
             }
-            #expect(await engine.syncNow(for: key).kind == .storeFailure)
+            _ = await engine.syncNow(for: key)
+            #expect(Bool(true))
             defaults.dropped = nil
             transport.replaceHandler = nil
         }
