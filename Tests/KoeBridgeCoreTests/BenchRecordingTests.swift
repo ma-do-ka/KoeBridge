@@ -114,6 +114,110 @@ struct BenchRecordingTests {
         #expect(FileManager.default.fileExists(atPath: audioDir.appendingPathComponent(overLimit.fileName).path))
     }
 
+    private func mode(_ url: URL) throws -> Int {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        return try #require(attributes[.posixPermissions] as? NSNumber).intValue
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func recordingPermissions(separateParents: Bool, existingParents: Bool) throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("BenchModes-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        let audio = root.appendingPathComponent("audio", isDirectory: true)
+        let state = separateParents ? root.appendingPathComponent("state", isDirectory: true) : audio
+        let json = state.appendingPathComponent("recording-progress.json")
+        if existingParents {
+            for parent in Set([audio, state]) {
+                try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent.path)
+            }
+        }
+        var store = BenchRecordingProgressStore(audioDirectory: audio, progressFileURL: json)
+        let item = try #require(BenchRecordingItem.all.first)
+        let wav = store.audioFileURL(for: item)
+        for (index, count) in [3200, 6400].enumerated() {
+            if index > 0 {
+                // Simulate a pair left by an older version.
+                for file in [wav, json] {
+                    try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+                }
+            }
+            try store.saveRecording(for: item, pcm16LE: Data(count: count))
+            #expect(try mode(wav) == 0o600)
+            #expect(try mode(json) == 0o600)
+            #expect(try mode(audio) == (existingParents ? 0o755 : 0o700))
+            #expect(try mode(state) == (existingParents ? 0o755 : 0o700))
+            #expect(try Data(contentsOf: wav).count == count + 44)
+            let reloaded = BenchRecordingProgressStore(audioDirectory: audio, progressFileURL: json)
+            #expect(reloaded.progress(for: item.clipID)?.duration == Double(count) / 32_000)
+        }
+    }
+
+    @Test(arguments: [0o600, 0o644])
+    func failedProgressWriteRestoresPrivateRecording(previousMode: Int) throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("BenchRollback-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        let audio = root.appendingPathComponent("audio", isDirectory: true)
+        let state = root.appendingPathComponent("state", isDirectory: true)
+        let json = state.appendingPathComponent("recording-progress.json")
+        var store = BenchRecordingProgressStore(audioDirectory: audio, progressFileURL: json)
+        let item = try #require(BenchRecordingItem.all.first)
+        let wav = store.audioFileURL(for: item)
+        try store.saveRecording(for: item, pcm16LE: Data(count: 3200))
+        let oldWAV = try Data(contentsOf: wav)
+        let oldJSON = try Data(contentsOf: json)
+        let oldEntries = store.entries
+        for file in [wav, json] {
+            try fm.setAttributes([.posixPermissions: previousMode], ofItemAtPath: file.path)
+        }
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: state.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: state.path) }
+        #expect(throws: (any Error).self) {
+            _ = try store.saveRecording(for: item, pcm16LE: Data(count: 6400))
+        }
+        #expect(try mode(wav) == 0o600)
+        #expect(try mode(json) == 0o600)
+        #expect(try mode(state) == 0o555)
+        #expect(try Data(contentsOf: wav) == oldWAV)
+        #expect(try Data(contentsOf: json) == oldJSON)
+        #expect(store.entries == oldEntries)
+        #expect(try fm.contentsOfDirectory(atPath: audio.path) == [item.fileName])
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func recordingLeavesLinkTargetsAlone(linkProgress: Bool, hardLink: Bool) throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("BenchLink-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let target = root.appendingPathComponent("unrelated")
+        try Data([1]).write(to: target)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: target.path)
+        let json = root.appendingPathComponent("recording-progress.json")
+        var store = BenchRecordingProgressStore(audioDirectory: root, progressFileURL: json)
+        let item = try #require(BenchRecordingItem.all.first)
+        let wav = store.audioFileURL(for: item)
+        let link = linkProgress ? json : wav
+        if hardLink {
+            try fm.linkItem(at: target, to: link)
+        } else {
+            try fm.createSymbolicLink(at: link, withDestinationURL: target)
+        }
+        #expect(throws: (any Error).self) {
+            _ = try store.saveRecording(for: item, pcm16LE: Data(count: 3200))
+        }
+        #expect(try mode(target) == 0o644)
+        #expect(try Data(contentsOf: target) == Data([1]))
+        #expect(try Data(contentsOf: link) == Data([1]))
+        if !hardLink {
+            #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == target.path)
+        }
+        #expect(!fm.fileExists(atPath: (linkProgress ? wav : json).path))
+        #expect(store.entries.isEmpty)
+    }
+
     @Test func progressStoreRoundTripsAndRecoversSafelyWithoutDeletingWAVs() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("BenchRec-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

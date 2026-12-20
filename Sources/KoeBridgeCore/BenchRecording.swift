@@ -314,9 +314,9 @@ public struct BenchRecordingProgressStore: Equatable, Sendable {
                                        pcm16LE: Data,
                                        recordedAt: Date = Date()) throws -> ItemProgress {
         let wav = try PCM16WAV.encode(pcm16LE)
-        let manager = FileManager.default
-        try manager.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
-        let fileURL = audioFileURL(for: item)
+        let dir = try Self.openDirectory(audioDirectory).fd
+        defer { _ = close(dir) }
+        let name = item.fileName
 
         let duration = Double(pcm16LE.count) / Double(Self.pcmBytesPerSecond)
         let entry = ItemProgress(
@@ -330,37 +330,112 @@ public struct BenchRecordingProgressStore: Equatable, Sendable {
         updated[item.clipID] = entry
         // Keep the previous clip until its replacement and the progress index
         // have both committed. On a first recording there is no file to restore.
-        let backup = audioDirectory.appendingPathComponent(".clip-" + item.clipID + "-" + UUID().uuidString)
-        let replacing = manager.fileExists(atPath: fileURL.path)
-        if replacing { try manager.copyItem(at: fileURL, to: backup) }
+        let backup = try Self.existingFile(name, in: dir).map { source in
+            defer { try? source.close() }
+            return try Self.stage(in: dir) { backup in
+                while let chunk = try source.read(upToCount: 65536), !chunk.isEmpty {
+                    try backup.write(contentsOf: chunk)
+                }
+            }
+        }
         do {
-            try wav.write(to: fileURL, options: .atomic)
+            try Self.publish(wav, as: name, in: dir)
         } catch {
-            if replacing { try manager.removeItem(at: backup) }
+            if let backup { _ = unlinkat(dir, backup, 0) }
             throw error
         }
         do {
             try persist(updated)
         } catch {
-            if replacing {
-                _ = try manager.replaceItemAt(fileURL, withItemAt: backup)
-            } else {
-                try manager.removeItem(at: fileURL)
+            if let backup {
+                guard renameat(dir, backup, dir, name) == 0 else { throw ArchiveDirectory.failure() }
+            } else if unlinkat(dir, name, 0) != 0 {
+                throw ArchiveDirectory.failure()
             }
             throw error
         }
         entries = updated
-        if replacing { try? manager.removeItem(at: backup) }
+        if let backup { _ = unlinkat(dir, backup, 0) }
         return entry
     }
 
     private func persist(_ updated: [String: ItemProgress]) throws {
-        let manager = FileManager.default
-        try manager.createDirectory(at: progressFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let (dir, linkFree) = try Self.openDirectory(progressFileURL.deletingLastPathComponent())
+        defer { _ = close(dir) }
+        let name = progressFileURL.lastPathComponent
+        // A failed replacement leaves the previous index in place. Secure it
+        // only when neither its directory path nor the file is an alias.
+        if let previous = try Self.existingFile(name, in: dir) {
+            defer { try? previous.close() }
+            if linkFree { try Self.makePrivate(previous.fileDescriptor) }
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(ProgressDocument(schemaVersion: 1, items: updated))
-        try data.write(to: progressFileURL, options: .atomic)
+        try Self.publish(data, as: name, in: dir)
+    }
+
+    private static func openDirectory(_ url: URL) throws -> (fd: Int32, linkFree: Bool) {
+        guard url.isFileURL, !url.path.utf8.contains(0) else { throw POSIXError(.EINVAL) }
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        if let dir = try? ArchiveDirectory.descriptor(url) {
+            if url.path == defaultAudioDirectory.path { _ = fchmod(dir, 0o700) }
+            return (dir, true)
+        }
+        // An ancestor such as ~/.cache can be a link. Never chmod through it.
+        let dir = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard dir >= 0 else { throw ArchiveDirectory.failure() }
+        return (dir, false)
+    }
+
+    private static func makePrivate(_ fd: Int32) throws {
+        guard fchmod(fd, 0o600) == 0 else { throw ArchiveDirectory.failure() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & 0o7777 == 0o600 else { throw POSIXError(.EACCES) }
+    }
+
+    // A staged file must be private before it receives any data.
+    private static func stage(in dir: Int32, write: (FileHandle) throws -> Void) throws -> String {
+        let name = ".clip-" + UUID().uuidString
+        let fd = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+        guard fd >= 0 else { throw ArchiveDirectory.failure() }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try makePrivate(fd)
+            try write(file)
+            try file.synchronize()
+            try file.close()
+            return name
+        } catch {
+            _ = unlinkat(dir, name, 0)
+            throw error
+        }
+    }
+
+    private static func existingFile(_ name: String, in dir: Int32) throws -> FileHandle? {
+        guard !name.contains("/"), !name.utf8.contains(0) else { throw POSIXError(.EINVAL) }
+        let fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+            if errno == ENOENT { return nil }
+            throw ArchiveDirectory.failure()
+        }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+              info.st_uid == geteuid() else {
+            _ = close(fd)
+            throw POSIXError(.EACCES)
+        }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    private static func publish(_ data: Data, as name: String, in dir: Int32) throws {
+        let temporary = try stage(in: dir) { try $0.write(contentsOf: data) }
+        guard renameat(dir, temporary, dir, name) == 0 else {
+            let error = ArchiveDirectory.failure()
+            _ = unlinkat(dir, temporary, 0)
+            throw error
+        }
     }
 }
