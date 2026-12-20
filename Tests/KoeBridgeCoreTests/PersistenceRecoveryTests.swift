@@ -333,3 +333,36 @@ extension PersistenceRecoveryTests {
         #expect(saved.tokenEvents == [pendingToken, distinctToken])
     }
 }
+
+extension PersistenceRecoveryTests {
+    @Test func usageRetryWithOnlyWrittenIDsLeavesSnapshotUntouched() throws {
+        let directory = root()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let parent = directory.appendingPathComponent("data")
+        let url = parent.appendingPathComponent("usage.json")
+        var store = UsageMonitorStore(fileURL: url)
+        try Data("blocked".utf8).write(to: parent)
+        let now = Date()
+        let attempt = engine(at: now)
+        let usage = token(at: now)
+        store.append(engineEvents: [attempt, attempt], tokenEvents: [usage, usage], now: now)
+        #expect(!store.problem.isEmpty)
+        #expect(store.engineEvents == [attempt])
+        #expect(store.tokenEvents == [usage])
+
+        try FileManager.default.removeItem(at: parent)
+        var written = try UsageMonitorArchive(fileURL: url)
+        try written.append(engineEvents: [attempt], tokenEvents: [usage], now: now)
+        // Trailing whitespace is valid JSON and would disappear on re-encoding.
+        var original = try Data(contentsOf: url)
+        original.append(0x0A)
+        try original.write(to: url, options: .atomic)
+        store.append(engineEvents: [], tokenEvents: [], now: now)
+        #expect(store.problem.isEmpty)
+        store.append(engineEvents: [attempt], tokenEvents: [usage], now: now)
+        #expect(store.engineEvents == [attempt])
+        #expect(store.tokenEvents == [usage])
+        #expect(try Data(contentsOf: url) == original)
+    }
+}
