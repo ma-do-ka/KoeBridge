@@ -1043,18 +1043,250 @@ extension AmiVoiceVocabularyManagementTests {
         #expect(recoveryPayloads.contains { $0.written == "青森" })
         #expect(!recoveryPayloads.contains { $0.written == "函館" })
 
+        // The fenced follow-up attempt consumed the reservation: a later
+        // ordinary sync sends exactly once, with no extra follow-up behind
+        // it. (Had the reservation lingered, this sync's completion would
+        // have fired one more send.)
+        _ = await engine.syncNow(for: key, trigger: .userAction)
+        #expect(followUpPOSTCount(in: transport) == 3)
+
         for _ in 0..<10 {
             await Task.yield()
         }
+        #expect(followUpPOSTCount(in: transport) == 3)
+    }
+    @Test
+    func followUpAfterTemporaryFailureFiresOnceAndIsConsumed() async throws {
+        let suite = "KoeBridge.followUpAfterTemporaryFailureFiresOnceAndIsConsumed." + UUID().uuidString
+        let (defaults, store, transport, engine, _, management) = try makeManagement(suite: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let insertedA = await engine.upsertEntry(
+            .init(written: "青森", spoken: "あおもり"),
+            for: key,
+            state: .readyToSync
+        )
+        #expect(insertedA)
+
+        let insertedB = await engine.upsertEntry(
+            .init(written: "函館", spoken: "はこだて"),
+            for: key,
+            state: .readyToSync
+        )
+        #expect(insertedB)
+
+        let entryBID = try #require(store.loadEntries().first { $0.written == "函館" }?.id)
+        let gate = FollowUpFirstReplaceGate()
+        let payloadLog = FollowUpPayloadLog()
+
+        // The first two sends fail with a known temporary (network) error —
+        // that path resolves the reflection receipt, so the reserved
+        // follow-up is not fenced and fires. Later sends succeed. (Retry
+        // backoff starts at 30 s, far beyond this test's lifetime.)
+        transport.replaceHandler = { payloads in
+            await payloadLog.append(payloads)
+            await gate.blockFirstReplace()
+            if await payloadLog.all().count <= 2 {
+                throw AmiVoiceDictionaryTransportError.temporary(.network)
+            }
+            return payloads
+        }
+
+        await engine.setAutomaticSyncEnabled(true)
+
+        let initialSync = Task {
+            await engine.syncNow(for: key, trigger: .userAction)
+        }
+
+        let started = await waitForFollowUpPOSTCount(1, transport: transport)
+        #expect(started)
+
+        let deleteOutcome = await management.deleteEntry(id: entryBID, for: key)
+        #expect(deleteOutcome.kind == .alreadyInFlight)
+
+        await gate.release()
+
+        let reachedFollowUp = await waitForFollowUpPOSTCount(2, transport: transport)
+        #expect(reachedFollowUp)
+
+        var drained = false
+        for _ in 0..<1_000 {
+            if await !engine.isSyncInFlight(for: key) {
+                drained = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(drained)
+        if drained {
+            let initialOutcome = await initialSync.value
+            #expect(initialOutcome.kind == .temporaryFailure)
+        }
         #expect(followUpPOSTCount(in: transport) == 2)
+
+        // The follow-up consumed the reservation: this ordinary sync sends
+        // exactly once and no further follow-up trails it.
+        _ = await engine.syncNow(for: key, trigger: .userAction)
+        #expect(followUpPOSTCount(in: transport) == 3)
+
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+        #expect(followUpPOSTCount(in: transport) == 3)
+    }
+
+    @Test
+    func deleteDuringLaunchPassReservesFollowUp() async throws {
+        let suite = "KoeBridge.deleteDuringLaunchPassReservesFollowUp." + UUID().uuidString
+        let (defaults, store, transport, engine, _, management) = try makeManagement(suite: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let insertedA = await engine.upsertEntry(
+            .init(written: "青森", spoken: "あおもり"),
+            for: key,
+            state: .readyToSync
+        )
+        #expect(insertedA)
+
+        let insertedB = await engine.upsertEntry(
+            .init(written: "函館", spoken: "はこだて"),
+            for: key,
+            state: .readyToSync
+        )
+        #expect(insertedB)
+
+        let entryBID = try #require(store.loadEntries().first { $0.written == "函館" }?.id)
+        let gate = FollowUpFirstReplaceGate()
+        let payloadLog = FollowUpPayloadLog()
+
+        transport.replaceHandler = { payloads in
+            await payloadLog.append(payloads)
+            await gate.blockFirstReplace()
+            return payloads
+        }
+
+        await engine.setAutomaticSyncEnabled(true)
+
+        // The launch pass fetches the (empty) server set, sees the local set
+        // diverge, and uploads it — that upload is the in-flight send.
+        let launchPass = Task {
+            await engine.performLaunchConsistencyPass(for: key)
+        }
+
+        let started = await waitForFollowUpPOSTCount(1, transport: transport)
+        #expect(started)
+
+        let deleteOutcome = await management.deleteEntry(id: entryBID, for: key)
+        #expect(deleteOutcome.kind == .alreadyInFlight)
+
+        await gate.release()
+
+        let reachedFollowUp = await waitForFollowUpPOSTCount(2, transport: transport)
+        #expect(reachedFollowUp)
+
+        var drained = false
+        for _ in 0..<1_000 {
+            if await !engine.isSyncInFlight(for: key) {
+                drained = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(drained)
+        if drained {
+            let launchOutcome = await launchPass.value
+            #expect(launchOutcome.kind == .success)
+        }
+
+        #expect(followUpPOSTCount(in: transport) == 2)
+
+        let payloads = await payloadLog.all()
+        let followUpPayloads = try #require(payloads.dropFirst().first)
+        #expect(followUpPayloads.contains { $0.written == "青森" })
+        #expect(!followUpPayloads.contains { $0.written == "函館" })
+    }
+
+    @Test
+    func deleteDuringResumeReservesFollowUp() async throws {
+        let suite = "KoeBridge.deleteDuringResumeReservesFollowUp." + UUID().uuidString
+        let (defaults, store, transport, engine, _, management) = try makeManagement(suite: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let insertedA = await engine.upsertEntry(
+            .init(written: "青森", spoken: "あおもり"),
+            for: key,
+            state: .readyToSync
+        )
+        #expect(insertedA)
+
+        let insertedB = await engine.upsertEntry(
+            .init(written: "函館", spoken: "はこだて"),
+            for: key,
+            state: .readyToSync
+        )
+        #expect(insertedB)
+
+        let entryBID = try #require(store.loadEntries().first { $0.written == "函館" }?.id)
+        let gate = FollowUpFirstReplaceGate()
+        let payloadLog = FollowUpPayloadLog()
+
+        transport.replaceHandler = { payloads in
+            await payloadLog.append(payloads)
+            await gate.blockFirstReplace()
+            return payloads
+        }
+
+        await engine.setAutomaticSyncEnabled(true)
+
+        // Seed an interrupted reflection, the state resumeInterruptedSync
+        // recovers (same pattern as the monitoring suite).
+        let token = try #require(store.beginReflection(key, replacing: nil))
+        store.releaseReflection(key, ownedBy: token)
+        AmiVoiceDictionarySyncConsentStore(defaults: defaults)
+            .record(copyIdentifier: AmiVoiceVocabularyManagementCopy.consentCopyIdentifier, at: Date())
+
+        let resume = Task {
+            await engine.resumeInterruptedSync(for: key)
+        }
+
+        let started = await waitForFollowUpPOSTCount(1, transport: transport)
+        #expect(started)
+
+        let deleteOutcome = await management.deleteEntry(id: entryBID, for: key)
+        #expect(deleteOutcome.kind == .alreadyInFlight)
+
+        await gate.release()
+
+        let reachedFollowUp = await waitForFollowUpPOSTCount(2, transport: transport)
+        #expect(reachedFollowUp)
+
+        var drained = false
+        for _ in 0..<1_000 {
+            if await !engine.isSyncInFlight(for: key) {
+                drained = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(drained)
+        if drained {
+            let resumeOutcome = await resume.value
+            #expect(resumeOutcome.kind == .success)
+        }
+
+        #expect(followUpPOSTCount(in: transport) == 2)
+        #expect(store.pendingReflection(key) == nil)
+
+        let payloads = await payloadLog.all()
+        let followUpPayloads = try #require(payloads.dropFirst().first)
+        #expect(followUpPayloads.contains { $0.written == "青森" })
+        #expect(!followUpPayloads.contains { $0.written == "函館" })
     }
 }
-
 
 private actor FollowUpFirstReplaceGate {
     private var firstReplaceStarted = false
     private var released = false
-    private var startWaiters: [CheckedContinuation<Void, Never>] = []
     private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
 
     func blockFirstReplace() async {
@@ -1063,9 +1295,6 @@ private actor FollowUpFirstReplaceGate {
         }
 
         firstReplaceStarted = true
-        let waiters = startWaiters
-        startWaiters.removeAll()
-        waiters.forEach { $0.resume() }
 
         guard !released else {
             return
@@ -1073,16 +1302,6 @@ private actor FollowUpFirstReplaceGate {
 
         await withCheckedContinuation { continuation in
             releaseWaiters.append(continuation)
-        }
-    }
-
-    func waitForFirstReplaceToStart() async {
-        guard !firstReplaceStarted else {
-            return
-        }
-
-        await withCheckedContinuation { continuation in
-            startWaiters.append(continuation)
         }
     }
 

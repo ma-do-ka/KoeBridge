@@ -513,6 +513,12 @@ public actor AmiVoiceDictionarySyncEngine {
     /// the local source of truth and re-uploads the full snapshot if either side
     /// is missing or diverged.
     public func performLaunchConsistencyPass(for key: AmiVoiceDictionaryProfileKey) async -> AmiVoiceDictionarySyncOutcome {
+        let outcome = await performLaunchConsistencyPassBody(for: key)
+        await drainReservedFollowUpSync(for: key)
+        return outcome
+    }
+
+    private func performLaunchConsistencyPassBody(for key: AmiVoiceDictionaryProfileKey) async -> AmiVoiceDictionarySyncOutcome {
         guard store.automaticSyncEnabled else {
             return AmiVoiceDictionarySyncOutcome(kind: .disabled, profileKey: key, timestamp: now())
         }
@@ -719,6 +725,12 @@ public actor AmiVoiceDictionarySyncEngine {
     // Only the dedicated confirmation action reaches this method. Several
     // background callers also use .userAction, so the trigger is NOT proof.
     func resumeInterruptedSync(for key: AmiVoiceDictionaryProfileKey) async -> AmiVoiceDictionarySyncOutcome {
+        let outcome = await resumeInterruptedSyncBody(for: key)
+        await drainReservedFollowUpSync(for: key)
+        return outcome
+    }
+
+    private func resumeInterruptedSyncBody(for key: AmiVoiceDictionaryProfileKey) async -> AmiVoiceDictionarySyncOutcome {
         guard store.automaticSyncEnabled, let consent = store.currentSyncConsent else {
             return .init(kind: .disabled, profileKey: key, timestamp: now())
         }
@@ -756,13 +768,19 @@ public actor AmiVoiceDictionarySyncEngine {
             rollbackSourceSnapshotID: rollbackSourceSnapshotID, allowEmptyOverwrite: allowEmptyOverwrite,
             resumeManualHold: resumeManualHold)
         inFlight.remove(key)
-        if followUpSyncReserved.remove(key) != nil {
-            // Exactly one follow-up per reservation. The follow-up itself
-            // never reserves (only syncNowOrReserveFollowUp does, on a real
-            // external delete), so this cannot self-sustain.
-            _ = await performSync(for: key, trigger: .userAction, forceUpload: true)
-        }
+        await drainReservedFollowUpSync(for: key)
         return outcome
+    }
+
+    /// Runs the single follow-up sync reserved by a delete that landed while
+    /// another sync for the key was in flight, if a reservation exists. Must
+    /// be called only after the caller has released its in-flight slot. The
+    /// follow-up is an ordinary performSync, which never reserves on its own,
+    /// so this cannot self-sustain; a further delete landing during the
+    /// follow-up reserves again and is drained the same way.
+    private func drainReservedFollowUpSync(for key: AmiVoiceDictionaryProfileKey) async {
+        guard followUpSyncReserved.remove(key) != nil else { return }
+        _ = await performSync(for: key, trigger: .userAction, forceUpload: true)
     }
 
     private func performReservedSync(
