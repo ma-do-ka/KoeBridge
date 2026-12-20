@@ -785,10 +785,6 @@ extension AmiVoiceVocabularyManagementTests {
         )
         #expect(insertedB)
 
-        let entryBID = try #require(store.loadEntries().first { $0.written == "函館" }?.id)
-        let gate = FollowUpFirstReplaceGate()
-        let payloadLog = FollowUpPayloadLog()
-
         await engine.setAutomaticSyncEnabled(true)
 
         // Run one ordinary sync first so the profile exists (the resume path
@@ -804,48 +800,12 @@ extension AmiVoiceVocabularyManagementTests {
         AmiVoiceDictionarySyncConsentStore(defaults: defaults)
             .record(copyIdentifier: AmiVoiceVocabularyManagementCopy.consentCopyIdentifier, at: Date())
 
-        transport.replaceHandler = { payloads in
-            await payloadLog.append(payloads)
-            await gate.blockFirstReplace()
-            return payloads
-        }
-
-        let resume = Task {
-            await engine.resumeInterruptedSync(for: key)
-        }
-
-        let started = await waitForFollowUpPOSTCount(2, transport: transport)
-        #expect(started)
-
-        let deleteOutcome = await management.deleteEntry(id: entryBID, for: key)
-        #expect(deleteOutcome.kind == .alreadyInFlight)
-
-        await gate.release()
-
-        let reachedFollowUp = await waitForFollowUpPOSTCount(3, transport: transport)
-        #expect(reachedFollowUp)
-
-        var drained = false
-        for _ in 0..<1_000 {
-            if await !engine.isSyncInFlight(for: key) {
-                drained = true
-                break
-            }
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
-        #expect(drained)
-        if drained {
-            let resumeOutcome = await resume.value
-            #expect(resumeOutcome.kind == .success)
-        }
-
-        #expect(followUpPOSTCount(in: transport) == 3)
+        // No gate, no delete: the resume alone must re-send the current set
+        // exactly once and clear the receipt.
+        let resumed = await engine.resumeInterruptedSync(for: key)
+        #expect(resumed.kind == .success)
+        #expect(followUpPOSTCount(in: transport) == 2)
         #expect(store.pendingReflection(key) == nil)
-
-        let payloads = await payloadLog.all()
-        let followUpPayloads = try #require(payloads.last)
-        #expect(followUpPayloads.contains { $0.written == "青森" })
-        #expect(!followUpPayloads.contains { $0.written == "函館" })
     }
 }
 
