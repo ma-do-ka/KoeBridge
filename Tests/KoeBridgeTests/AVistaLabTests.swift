@@ -356,6 +356,159 @@ struct AVistaLabTests {
         #expect(AVistaSpec.offline["HF_HUB_OFFLINE"] == "1")
         #expect(AVistaSpec.offline["TRANSFORMERS_OFFLINE"] == "1")
     }
+    @Test func launchEnvironmentIsAnExactAllowlistPerDevice() {
+        let offline = [
+            "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1",
+            "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "PYTHONNOUSERSITE": "1",
+            "LANG": "en_US.UTF-8"
+        ]
+        var mps = offline
+        mps["AVISTA_MPS_FALLBACK"] = "1"
+        #expect(AVistaSpec.offline == offline)
+        #expect(AVistaSpec.environment(device: "mps") == mps)
+        for device in ["auto", "cpu", "MPS", "mps ", ""] {
+            #expect(AVistaSpec.environment(device: device) == offline)
+        }
+    }
+    @Test func processingChoicesFollowEachHello() throws {
+        let both = try hello(["devices": ["cpu": true, "mps": true]])
+        let cpuOnly = try hello()
+        let mpsOnly = try hello(["devices": ["cpu": false, "mps": true]])
+        #expect(both.devices.choices == ["auto", "cpu", "mps"])
+        #expect(cpuOnly.devices.choices == ["auto", "cpu"])
+        #expect(mpsOnly.devices.choices == ["mps"])
+        #expect(throws: AVistaFault.malformed) {
+            _ = try hello(["devices": ["cpu": true]])
+        }
+        #expect(throws: AVistaFault.malformed) {
+            _ = try hello(["devices": ["cpu": false, "mps": false]])
+        }
+    }
+    // Keep the real five-second hello deadline. Parallel suites can occupy the
+    // test runner's MainActor beyond it, so give each handshake test its own
+    // process. Throwing requirements propagate any failure to the parent.
+    @Test func sidecarReceivesFallbackOnlyForMPS() async throws {
+        #if compiler(>=6.2)
+        try await #require(processExitsWith: .success) {
+            try await AVistaLabTests.verifyChildEnvironment()
+        }
+        #else
+        try await Self.verifyChildEnvironment()
+        #endif
+    }
+    @MainActor private static func verifyChildEnvironment() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let executable = root.appendingPathComponent("peer")
+        let manifest = root.appendingPathComponent("manifest")
+        try Data().write(to: manifest)
+        // The real child reports just the opt-in, never its full environment.
+        let script = #"""
+        #!/bin/sh
+        IFS= read -r line
+        id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"request_id" *: *"([^"]+)".*/\1/')
+        printf '%s' "${AVISTA_MPS_FALLBACK-unset}" > "$7.observed"
+        printf '{"protocol":1,"request_id":"%s","type":"result","sidecar_version":"1.0.0","model_id":"\#(AVistaSpec.model)","model_revision":"\#(AVistaSpec.revision)","model_sha256":"\#(AVistaSpec.weights)","offline":true,"max_duration_ms":60000,"devices":{"cpu":true,"mps":true}}\n' "$id"
+        IFS= read -r shutdown
+        """#
+        try Data(script.utf8).write(to: executable)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        for device in ["auto", "mps", "cpu"] {
+            let files = try AVistaFiles(base: root)
+            let process = AVistaProcess(root: files.dir, device: device)
+            do {
+                _ = try await process.start(executable: executable, manifest: manifest)
+                let observed = try String(contentsOf: manifest.appendingPathExtension("observed"), encoding: .utf8)
+                try #require(observed == (device == "mps" ? "1" : "unset"))
+                try fm.removeItem(at: manifest.appendingPathExtension("observed"))
+            } catch {
+                try await process.stop()
+                throw error
+            }
+            try await process.stop()
+            try files.dispose()
+        }
+    }
+    @Test func automaticConnectionRelaunchesForMPSOnlyAndRespectsExplicitDevices() async throws {
+        #if compiler(>=6.2)
+        try await #require(processExitsWith: .success) {
+            try await AVistaLabTests.verifyDeviceConnections()
+        }
+        #else
+        try await Self.verifyDeviceConnections()
+        #endif
+    }
+    @MainActor private static func verifyDeviceConnections() async throws {
+        let fm = FileManager.default
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        DeveloperToolsUnlockStore.setUnlocked(true, defaults: defaults)
+        let root = fm.temporaryDirectory.appendingPathComponent(suite)
+        let sidecar = root.appendingPathComponent("sidecar")
+        try fm.createDirectory(at: sidecar, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let executable = sidecar.appendingPathComponent("avista_v1")
+        let manifest = sidecar.appendingPathComponent("MODEL_MANIFEST.json")
+        let observed = manifest.appendingPathExtension("observed")
+        // Report the launch opt-in in the version so a stale first hello cannot pass.
+        let script = #"""
+        #!/bin/sh
+        IFS= read -r line
+        id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"request_id" *: *"([^"]+)".*/\1/')
+        read -r cpu mps < "$7"
+        printf '%s\n' "${AVISTA_MPS_FALLBACK-unset}" >> "$7.observed"
+        printf '{"protocol":1,"request_id":"%s","type":"result","sidecar_version":"1.0.%s","model_id":"\#(AVistaSpec.model)","model_revision":"\#(AVistaSpec.revision)","model_sha256":"\#(AVistaSpec.weights)","offline":true,"max_duration_ms":60000,"devices":{"cpu":%s,"mps":%s}}\n' "$id" "${AVISTA_MPS_FALLBACK-0}" "$cpu" "$mps"
+        IFS= read -r shutdown
+        """#
+        try Data(script.utf8).write(to: executable)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let lab = AVistaLab(defaults: defaults, sidecarRoot: root, temporaryDirectory: root)
+        func waitForConnectionOrStop() async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+            while lab.phase == .connecting || lab.phase == .stopping {
+                guard ContinuousClock.now < deadline else { throw AVistaFault.timeout }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        for (devices, expected) in [("false true", "mps"), ("true false", "auto"), ("true true", "auto")] {
+            try Data("\(devices)\n".utf8).write(to: manifest)
+            lab.enable()
+            try #require(lab.checkedDevices == nil)
+            lab.connect()
+            try await waitForConnectionOrStop()
+            let phase = lab.phase, device = lab.device, version = lab.hello?.sidecar_version
+            lab.stop()
+            try await waitForConnectionOrStop()
+            try #require(phase == .ready)
+            try #require(device == expected)
+            try #require(version == (expected == "mps" ? "1.0.1" : "1.0.0"))
+            try #require(lab.phase == .off)
+            let launches = try String(contentsOf: observed, encoding: .utf8)
+            try #require(launches == (expected == "mps" ? "unset\n1\n" : "unset\n"))
+            try fm.removeItem(at: observed)
+        }
+        // An explicit selection cannot switch to the other device if availability changes.
+        for (choice, remaining) in [("cpu", "false true"), ("mps", "true false")] {
+            try Data("true true\n".utf8).write(to: manifest)
+            lab.enable()
+            lab.connect(checkDevicesOnly: true)
+            try await waitForConnectionOrStop()
+            try #require(lab.phase == .setup)
+            lab.selectDevice(choice)
+            try #require(lab.device == choice)
+            try Data("\(remaining)\n".utf8).write(to: manifest)
+            lab.connect()
+            try await waitForConnectionOrStop()
+            let phase = lab.phase, hello = lab.hello
+            lab.stop()
+            try await waitForConnectionOrStop()
+            try #require(phase == .failure(.remote("device_unavailable")))
+            try #require(hello == nil)
+        }
+    }
     @Test func helloAcceptsExtraField() throws {
         let h = try hello(["future": 1])
         #expect(h.offline && h.devices.cpu && !h.devices.mps)

@@ -90,7 +90,9 @@ final class AVistaLab: ObservableObject {
     @Published private(set) var cameras = AVistaCameraSelection()
     @Published private(set) var frameRateMode: AVistaFrameRateMode?
     @Published private(set) var session: AVCaptureSession?
-    @Published var device = "auto"
+    @Published private var selectedDevice = "auto"
+    var device: String { child?.launchDevice ?? selectedDevice }
+    @Published private(set) var checkedDevices: AVistaHello.Devices?
     @Published private(set) var sidecarIsDefault = false
     @Published var measurementMode = false
     private var child: AVistaProcess?
@@ -98,6 +100,22 @@ final class AVistaLab: ObservableObject {
     private var capture: AVistaCapture?
     private weak var lease: VoiceController?
     static let shared = AVistaLab()
+    private let defaults: UserDefaults
+    private let sidecarRoot: URL?
+    private let temporaryDirectory: URL
+
+    init(defaults: UserDefaults = .standard, sidecarRoot: URL? = nil,
+         temporaryDirectory: URL = FileManager.default.temporaryDirectory) {
+        self.defaults = defaults
+        self.sidecarRoot = sidecarRoot
+        self.temporaryDirectory = temporaryDirectory
+    }
+
+    private enum AfterProbe {
+        case choose(AVistaHello.Devices)
+        case connectMPS
+    }
+    private var afterProbe: AfterProbe?
     private var isLeaving = false
     private var captureEpoch = AVistaCaptureEpoch()
     private var quitReply: ((Bool) -> Void)?
@@ -112,14 +130,14 @@ final class AVistaLab: ObservableObject {
         }
         return true
     }
-    private var live: Bool { DeveloperToolsUnlockStore.isUnlocked() && !isLeaving }
+    private var live: Bool { DeveloperToolsUnlockStore.isUnlocked(defaults: defaults) && !isLeaving }
     var phase: AVistaSession.Phase { state.phase }
     var configurable: Bool { phase == .setup && child == nil && files == nil }
     private func set(_ phase: AVistaSession.Phase) { _ = state.enter(phase) }
 
     func sweep() {
         guard phase == .off else { return }
-        do { try AVistaFiles.sweep() } catch { set(.failure(.cleanup)) }
+        do { try AVistaFiles.sweep(in: temporaryDirectory) } catch { set(.failure(.cleanup)) }
     }
     static var defaultSidecarRoot: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -145,7 +163,7 @@ final class AVistaLab: ObservableObject {
     func enable() {
         guard live, phase == .off else { return }
         set(.setup)
-        if executable == nil, let found = Self.discoverDefaultSidecar(in: Self.defaultSidecarRoot) {
+        if executable == nil, let found = Self.discoverDefaultSidecar(in: sidecarRoot ?? Self.defaultSidecarRoot) {
             executable = found.executable
             manifest = found.manifest
             sidecarIsDefault = true
@@ -171,9 +189,16 @@ final class AVistaLab: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url, live, configurable else { return }
         if binary { executable = url } else { manifest = url }
         sidecarIsDefault = false
+        checkedDevices = nil
+        selectedDevice = "auto"
     }
-    func connect() {
+    func selectDevice(_ choice: String) {
+        guard live, configurable, checkedDevices?.choices.contains(choice) == true else { return }
+        selectedDevice = choice
+    }
+    func connect(checkDevicesOnly: Bool = false) {
         guard live, configurable, let executable, let manifest else { return }
+        let requested = checkDevicesOnly ? "auto" : device
         guard Self.activeLab == nil || Self.activeLab === self else { return }
         Self.activeLab = self
         let token = state.enter(.connecting)
@@ -181,15 +206,26 @@ final class AVistaLab: ObservableObject {
             guard state.current(token) else { return }
             guard live else { stop(.cancelled); return }
             do {
-                let space = try AVistaFiles()
+                let space = try AVistaFiles(base: temporaryDirectory)
                 files = space
-                let runner = AVistaProcess(root: space.dir)
+                let runner = AVistaProcess(root: space.dir, device: requested)
                 child = runner
                 runner.onExit = { [weak self] in self?.stop(.processDied) }
                 let h = try await runner.start(executable: executable, manifest: manifest)
                 guard state.current(token) else { return }
+                if checkDevicesOnly {
+                    stop(afterProbe: .choose(h.devices))
+                    return
+                }
+                // The engine maps auto to CPU. An MPS-only hello needs a fresh process
+                // because the fallback environment is fixed at launch.
+                if requested == "auto", !h.devices.cpu, h.devices.mps {
+                    stop(afterProbe: .connectMPS)
+                    return
+                }
+                // Revalidate explicit selections, including the MPS relaunch.
+                guard h.devices.accepts(requested) else { throw AVistaFault.remote("device_unavailable") }
                 hello = h
-                device = "auto"
                 set(.ready)
             } catch { fail(error, token: token) }
         }
@@ -318,7 +354,13 @@ final class AVistaLab: ObservableObject {
         sweep()
     }
     func stop(_ reason: AVistaFault? = nil) {
+        stop(reason, afterProbe: nil)
+    }
+    private func stop(_ reason: AVistaFault? = nil, afterProbe action: AfterProbe?) {
+        // A second stop (window close, relock, quit) cancels setup or relaunch.
+        afterProbe = action
         guard phase != .stopping else { return }
+        checkedDevices = nil
         set(.stopping)
         captureEpoch.invalidate()
         session = nil
@@ -328,9 +370,7 @@ final class AVistaLab: ObservableObject {
         result = nil
         didRecognize = false
         clip = nil
-        executable = nil
-        manifest = nil
-        sidecarIsDefault = false
+        selectedDevice = "auto"
         Task {
             if let capture {
                 guard await capture.cancel() else { finishStop(.teardown, confirmed: false); return }
@@ -342,7 +382,7 @@ final class AVistaLab: ObservableObject {
             do {
                 try files?.dispose()
                 files = nil
-                try AVistaFiles.sweep()
+                try AVistaFiles.sweep(in: temporaryDirectory)
             } catch { finishStop(.cleanup, confirmed: false); return }
             finishStop(reason, confirmed: true)
         }
@@ -364,6 +404,24 @@ final class AVistaLab: ObservableObject {
         if let reason { set(.failure(reason)) } else { set(.off) }
         let reply = quitReply
         quitReply = nil
+        let action = afterProbe
+        afterProbe = nil
+        if confirmed, phase == .off, reply == nil, let action, live {
+            switch action {
+            case .choose(let devices):
+                checkedDevices = devices
+                selectedDevice = devices.choices.first ?? "auto"
+                set(.setup)
+            case .connectMPS:
+                selectedDevice = "mps"
+                set(.setup)
+                connect()
+            }
+        } else {
+            executable = nil
+            manifest = nil
+            sidecarIsDefault = false
+        }
         if !confirmed, reply != nil { isLeaving = false }
         reply?(confirmed) // AppKit's normal quit waits for confirmed teardown and unlink.
         if !confirmed, let reason, reason == .cleanup || reason == .teardown { presentUnconfirmedStopAlert(reason) }
