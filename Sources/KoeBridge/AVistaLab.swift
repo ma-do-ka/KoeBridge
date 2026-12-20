@@ -34,10 +34,17 @@ struct AVistaSession {
     }
     private(set) var phase = Phase.off
     private(set) var token = UUID()
-    mutating func enter(_ new: Phase) -> UUID {
+    private var connectionStarted: ContinuousClock.Instant?
+    mutating func enter(_ new: Phase, at now: ContinuousClock.Instant = .now) -> UUID {
         token = UUID()
         phase = new
+        connectionStarted = new == .connecting ? now : nil
         return token
+    }
+    func statusLabel(at now: ContinuousClock.Instant = .now) -> String {
+        guard let connectionStarted else { return phase.label }
+        let seconds = max(0, connectionStarted.duration(to: now).components.seconds)
+        return "\(phase.label)（\(seconds)秒）"
     }
     func current(_ id: UUID) -> Bool { token == id }
     static func authorize(camera: Bool, hasInfo: Bool, granted: Bool) throws {

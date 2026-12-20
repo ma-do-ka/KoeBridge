@@ -12,10 +12,13 @@ struct SettingsAVistaPage: View {
     var body: some View {
         SettingsPageScrollView(section: .avista, focusRequest: nil) {
             VStack(alignment: .leading, spacing: 16) {
-                Label(lab.phase.label, systemImage: symbol)
-                    .font(.headline)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("ラボの状態：\(lab.phase.label)")
+                if lab.phase == .connecting {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        status(lab.state.statusLabel())
+                    }
+                } else {
+                    status(lab.phase.label)
+                }
                 Text("カメラはプレビュー開始後、マイクは録画操作後に使います。最長60秒。音声と映像は処理後に削除します。")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if lab.configurable { configuration }
@@ -43,6 +46,12 @@ struct SettingsAVistaPage: View {
         case .result: return "checkmark.circle"
         default: return "video"
         }
+    }
+    private func status(_ label: String) -> some View {
+        Label(label, systemImage: symbol)
+            .font(.headline)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel("ラボの状態：\(label)")
     }
     private var configuration: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -75,7 +84,7 @@ struct SettingsAVistaPage: View {
             Text("AVista Base · \(h.sidecar_version) · \(String(h.model_revision.prefix(8))) · オフライン")
                 .font(.callout.monospacedDigit()).fixedSize(horizontal: false, vertical: true)
             if !lab.didRecognize {
-                Text("接続を確認しました。モデルの実ファイルは初回認識時に照合します。")
+                Text("接続を確認しました。初回の認識時にモデルを読み込みます。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Picker("処理する機器", selection: $lab.device) {

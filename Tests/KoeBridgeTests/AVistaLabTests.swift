@@ -334,8 +334,26 @@ struct AVistaLabTests {
         #expect(throws: AVistaFault.timeout) {
             _ = try hello(["type": "error","code": "timeout","retryable":true,"safe_message":""])
         }
-        #expect(AVistaSpec.helloMS + AVistaSpec.graceMS == 10000)
+        #expect(AVistaSpec.helloMS == 30_000)
+        #expect(AVistaSpec.helloMS + AVistaSpec.graceMS == 35_000)
         #expect(AVistaSpec.deadlineMS + AVistaSpec.graceMS == 125000)
+    }
+    @Test func connectingShowsWholeSecondsOnlyForTheCurrentAttempt() {
+        let start = ContinuousClock.now
+        var state = AVistaSession()
+        _ = state.enter(.connecting, at: start)
+        for (ms, expected) in [(0, "接続を確認中（0秒）"), (999, "接続を確認中（0秒）"),
+                               (1_000, "接続を確認中（1秒）"), (5_000, "接続を確認中（5秒）"),
+                               (29_999, "接続を確認中（29秒）"), (30_000, "接続を確認中（30秒）")] {
+            #expect(state.statusLabel(at: start.advanced(by: .milliseconds(ms))) == expected)
+        }
+        let retry = start.advanced(by: .seconds(32))
+        _ = state.enter(.stopping, at: retry)
+        #expect(state.statusLabel(at: retry) == "停止・一時ファイル削除中")
+        _ = state.enter(.connecting, at: retry)
+        #expect(state.statusLabel(at: retry) == "接続を確認中（0秒）")
+        _ = state.enter(.ready, at: retry)
+        #expect(state.statusLabel(at: retry) == "接続済み・カメラ停止中")
     }
     @Test func timeoutPrecedesChildExit() {
         #expect(throws: AVistaFault.timeout) {
