@@ -47,6 +47,7 @@ public actor AmiVoiceDictionarySyncEngine {
     private let now: @Sendable () -> Date
     private let debounceInterval: TimeInterval
     private var inFlight: Set<AmiVoiceDictionaryProfileKey> = []
+    private var followUpSyncReserved: Set<AmiVoiceDictionaryProfileKey> = []
     private var debounceTasks: [AmiVoiceDictionaryProfileKey: Task<Void, Never>] = [:]
     private var retryTasks: [AmiVoiceDictionaryProfileKey: Task<Void, Never>] = [:]
     private var retryRequiresLaunchConsistency: Set<AmiVoiceDictionaryProfileKey> = []
@@ -266,6 +267,21 @@ public actor AmiVoiceDictionarySyncEngine {
         trigger: AmiVoiceDictionarySyncTrigger = .userAction
     ) async -> AmiVoiceDictionarySyncOutcome {
         await performSync(for: key, trigger: trigger, forceUpload: trigger == .userAction)
+    }
+
+    /// Delete-path sync: when another sync is already in flight for the key,
+    /// reserve exactly one follow-up sync that runs when the in-flight sync
+    /// completes. The caller has already removed local state (a deleted row),
+    /// so no dirty flag remains to carry the change to a later trigger.
+    public func syncNowOrReserveFollowUp(
+        for key: AmiVoiceDictionaryProfileKey,
+        trigger: AmiVoiceDictionarySyncTrigger = .userAction
+    ) async -> AmiVoiceDictionarySyncOutcome {
+        if inFlight.contains(key) {
+            followUpSyncReserved.insert(key)
+            return AmiVoiceDictionarySyncOutcome(kind: .alreadyInFlight, profileKey: key, timestamp: now())
+        }
+        return await syncNow(for: key, trigger: trigger)
     }
 
     /// The user's explicit sync-now action may resume a manually held profile.
@@ -736,10 +752,23 @@ public actor AmiVoiceDictionarySyncEngine {
         guard inFlight.insert(key).inserted else {
             return AmiVoiceDictionarySyncOutcome(kind: .alreadyInFlight, profileKey: key, timestamp: now())
         }
-        defer { inFlight.remove(key) }
-        return await performReservedSync(for: key, trigger: trigger, forceUpload: forceUpload,
+        let outcome = await performReservedSync(for: key, trigger: trigger, forceUpload: forceUpload,
             rollbackSourceSnapshotID: rollbackSourceSnapshotID, allowEmptyOverwrite: allowEmptyOverwrite,
             resumeManualHold: resumeManualHold)
+        inFlight.remove(key)
+        await drainReservedFollowUpSync(for: key)
+        return outcome
+    }
+
+    /// Runs the single follow-up sync reserved by a delete that landed while
+    /// another sync for the key was in flight, if a reservation exists. Must
+    /// be called only after the caller has released its in-flight slot. The
+    /// follow-up is an ordinary performSync, which never reserves on its own,
+    /// so this cannot self-sustain; a further delete landing during the
+    /// follow-up reserves again and is drained the same way.
+    private func drainReservedFollowUpSync(for key: AmiVoiceDictionaryProfileKey) async {
+        guard followUpSyncReserved.remove(key) != nil else { return }
+        _ = await performSync(for: key, trigger: .userAction, forceUpload: true)
     }
 
     private func performReservedSync(
