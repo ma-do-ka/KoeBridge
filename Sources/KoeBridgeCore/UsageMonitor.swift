@@ -144,6 +144,9 @@ public struct UsageMonitorArchive {
     public private(set) var engineEvents: [EngineUsageSample]
     public private(set) var tokenEvents: [GeminiTokenSample]
     private let fileURL: URL
+    // An empty snapshot on disk still needs protection, even if chmod failed.
+    private(set) var hasBackingFile = false
+    private var needsPruning = false
 
     public static var defaultFileURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -152,22 +155,28 @@ public struct UsageMonitorArchive {
     }
 
     public init(fileURL: URL = UsageMonitorArchive.defaultFileURL) throws {
+        try self.init(forAppendingTo: fileURL, now: Date(), allowMissing: true)
+        // A normal load must enforce retention even if no more samples arrive.
+        if needsPruning {
+            try persist(Snapshot(engineEvents: engineEvents, tokenEvents: tokenEvents))
+        }
+    }
+
+    // Recovery commits pruning and the pending samples in one atomic write.
+    init(forAppendingTo fileURL: URL, now: Date, allowMissing: Bool = false) throws {
         self.fileURL = fileURL
-        if FileManager.default.fileExists(atPath: fileURL.path) {
+        if !allowMissing || FileManager.default.fileExists(atPath: fileURL.path) {
             let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
             if let size = (attributes[.size] as? NSNumber)?.intValue,
                size > Self.maximumFileBytes { throw ArchiveError.tooLarge }
             let decoded = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: fileURL))
+            hasBackingFile = true
             engineEvents = Self.trim(decoded.engineEvents.filter(\.hasValidDuration), date: { $0.at },
-                                     maximum: Self.maximumEngineEvents, now: Date())
+                                     maximum: Self.maximumEngineEvents, now: now)
             tokenEvents = Self.trim(decoded.tokenEvents.filter(\.hasValidCounters), date: { $0.at },
-                                    maximum: Self.maximumTokenEvents, now: Date())
-            // Retention applies to the on-disk file too, even when the user
-            // has not recorded another dictation for more than 30 days.
-            if engineEvents.count != decoded.engineEvents.count ||
-               tokenEvents.count != decoded.tokenEvents.count {
-                try persist(Snapshot(engineEvents: engineEvents, tokenEvents: tokenEvents))
-            }
+                                    maximum: Self.maximumTokenEvents, now: now)
+            needsPruning = engineEvents.count != decoded.engineEvents.count ||
+                tokenEvents.count != decoded.tokenEvents.count
         } else {
             engineEvents = []
             tokenEvents = []
@@ -181,6 +190,10 @@ public struct UsageMonitorArchive {
                                     maximum: Self.maximumEngineEvents, now: now)
         let nextTokens = Self.trim(self.tokenEvents + tokenEvents.filter(\.hasValidCounters), date: { $0.at },
                                    maximum: Self.maximumTokenEvents, now: now)
+        guard needsPruning || nextEngines != self.engineEvents || nextTokens != self.tokenEvents else {
+            if hasBackingFile { try ensurePrivatePermissions() }
+            return
+        }
         try persist(Snapshot(engineEvents: nextEngines, tokenEvents: nextTokens))
         self.engineEvents = nextEngines
         self.tokenEvents = nextTokens
@@ -199,7 +212,7 @@ public struct UsageMonitorArchive {
                          .sorted { date($0) < date($1) }.suffix(maximum))
     }
 
-    private func persist(_ snapshot: Snapshot) throws {
+    private mutating func persist(_ snapshot: Snapshot) throws {
         let fm = FileManager.default
         let directory = fileURL.deletingLastPathComponent()
         try fm.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -209,8 +222,24 @@ public struct UsageMonitorArchive {
         let data = try JSONEncoder().encode(snapshot)
         guard data.count <= Self.maximumFileBytes else { throw ArchiveError.tooLarge }
         try data.write(to: fileURL, options: .atomic)
-        try fm.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
-                             ofItemAtPath: fileURL.path)
+        hasBackingFile = true
+        try ensurePrivatePermissions()
+        needsPruning = false
+    }
+
+    private func ensurePrivatePermissions() throws {
+        let fm = FileManager.default
+        func isPrivate() throws -> Bool {
+            let attributes = try fm.attributesOfItem(atPath: fileURL.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            return (attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600
+        }
+        if try !isPrivate() {
+            try fm.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: fileURL.path)
+            guard try isPrivate() else { throw CocoaError(.fileWriteNoPermission) }
+        }
     }
 
     public enum ArchiveError: Error, LocalizedError {
