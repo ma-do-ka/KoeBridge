@@ -62,15 +62,15 @@ struct MicrophoneNoticeBindingTests {
 
     @MainActor @Test func statusItemDescriptionFollowsTheDisplayedSymbol() {
         let notice = MicrophoneNotice(state: .permissionDenied)
-        let warning = "KoeBridge、\(notice.menuBarTooltip)"
         let cases: [(recording: Bool, notice: MicrophoneNotice?, symbols: [String],
                      description: String, toolTip: String?)] = [
             (false, nil, ["waveform"], "KoeBridge", nil),
             (true, nil, ["record.circle"], "KoeBridge、録音中", nil),
-            (false, notice, ["waveform.badge.exclamationmark"], warning, notice.menuBarTooltip),
+            (false, notice, ["waveform.badge.exclamationmark"],
+             "KoeBridge、マイク利用不可（マイク権限を確認してください）", "マイク利用不可（マイク権限を確認してください）"),
             (true, notice, ["record.circle"], "KoeBridge、録音中", nil),
             (false, notice, ["waveform.badge.exclamationmark", "exclamationmark.triangle.fill"],
-             warning, notice.menuBarTooltip)
+             "KoeBridge、マイク利用不可（マイク権限を確認してください）", "マイク利用不可（マイク権限を確認してください）")
         ]
 
         for entry in cases {
