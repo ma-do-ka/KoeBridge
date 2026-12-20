@@ -203,7 +203,7 @@ struct VocabularySyncAdapterTests {
         #expect(coordinator.trackedCandidates.map(\.learnedTermID) == [second.id])
     }
 
-    // MARK: - Reconcile vs. terminal engine states
+    // MARK: - Only admitted candidates may affect later terms
 
     private func existingRow(
         _ entry: AmiVoiceDictionaryEntry,
@@ -213,6 +213,127 @@ struct VocabularySyncAdapterTests {
         row.engineStates = [AmiVoiceDictionaryEngineState(key: e2eKey, state: state)]
         return row
     }
+
+    private var oneSlot: VocabularyCandidatePipeline.Configuration {
+        var config = VocabularyCandidatePipeline.Configuration()
+        config.softCap = 1
+        config.safetyCap = 2
+        return config
+    }
+
+    private func expectExcludedPrefixHasNoEffect(
+        _ prefix: LearnedTerm, before next: LearnedTerm, rows: [AmiVoiceDictionaryEntry],
+        key: AmiVoiceDictionaryProfileKey, config: VocabularyCandidatePipeline.Configuration
+    ) {
+        let fresh = VocabularySyncCoordinator(configuration: config)
+        let reference = fresh.ingest(terms: [next], existingEntries: [], for: key)
+        #expect(reference.readyUpserts.map(\.id) == [next.id])
+        #expect(fresh.trackedCandidates.map(\.learnedTermID) == [next.id])
+
+        let coordinator = VocabularySyncCoordinator(configuration: config)
+        let plan = coordinator.ingest(terms: [prefix, next], existingEntries: rows, for: key)
+        #expect(plan.outcomes.first?.isReady == true)
+        #expect(Array(plan.outcomes.dropFirst()) == reference.outcomes)
+        #expect(plan.readyUpserts.map(\.id) == reference.readyUpserts.map(\.id))
+        #expect(plan.pendingUpserts.isEmpty)
+        #expect(plan.ignoredIDs.isEmpty && plan.archivedIDs.isEmpty)
+        #expect(coordinator.trackedCandidates.map(\.learnedTermID) == [next.id])
+    }
+
+    @Test func parkedRowsDoNotConsumeSoftCap() {
+        let first = LearnedTerm(term: "クロハネ", originalFragment: "黒羽")
+        let next = LearnedTerm(term: "ハルカゼ", originalFragment: "春風")
+        let entry = AmiVoiceDictionaryEntry(id: first.id, written: first.term, spoken: "くろはね")
+        for state in [AmiVoiceDictionaryEntryState.ignored, .archived] {
+            expectExcludedPrefixHasNoEffect(first, before: next, rows: [existingRow(entry, state: state)],
+                                            key: e2eKey, config: oneSlot)
+        }
+    }
+
+    @Test func ignoredRowDoesNotCauseReadingCollision() {
+        let first = LearnedTerm(term: "クロハネ", originalFragment: "黒羽")
+        let next = LearnedTerm(term: "くろはね", originalFragment: "黒羽")
+        let entry = AmiVoiceDictionaryEntry(id: first.id, written: first.term, spoken: "くろはね")
+        let control = VocabularySyncCoordinator().ingest(terms: [first, next], existingEntries: [], for: e2eKey)
+        guard let last = control.outcomes.last, case .pendingReview(.duplicateReadingCollision, _) = last else {
+            Issue.record("the active pair must collide below the cap")
+            return
+        }
+        expectExcludedPrefixHasNoEffect(first, before: next, rows: [existingRow(entry, state: .ignored)],
+                                        key: e2eKey, config: .default)
+    }
+
+    @Test func protectedRowDoesNotAdmitItsSupersededTerm() {
+        let first = LearnedTerm(term: "クロハネ", originalFragment: "黒羽")
+        let next = LearnedTerm(term: "ハルカゼ", originalFragment: "春風")
+        // The persisted user edit differs from the learned term with the same ID.
+        var edited = AmiVoiceDictionaryEntry(id: first.id, written: "シロガネ", spoken: "しろがね")
+        edited.isProtected = true
+        expectExcludedPrefixHasNoEffect(first, before: next, rows: [existingRow(edited, state: .autoSynced)],
+                                        key: e2eKey, config: oneSlot)
+    }
+
+    // Exercise the actual validator only if a pipeline-ready long spelling
+    // reaches its rejection boundary. An adapter-only fabricated outcome
+    // would bypass the coordinator's tracker.
+    private static let longAcronym = LearnedTerm(term: String(repeating: "W", count: 60),
+                                                originalFragment: String(repeating: "だぶりゅー", count: 60))
+    private static var hybridRejectsLongSpelling: Bool {
+        var config = VocabularyCandidatePipeline.Configuration()
+        config.longReadingMoraThreshold = 300
+        guard case .ready(let candidate) = VocabularyCandidatePipeline(config: config).process(longAcronym) else {
+            return false
+        }
+        let entry = VocabularySyncAdapter.entry(for: candidate)
+        return (try? AmiVoiceDictionaryValidator.payload(for: entry, engine: .hybridJapaneseConversation)) == nil
+    }
+
+    @Test(.enabled(if: VocabularySyncAdapterTests.hybridRejectsLongSpelling,
+                   "Requires a pipeline-ready spelling rejected by Hybrid validation"))
+    func validationRejectedRowDoesNotConsumeSoftCap() {
+        var config = oneSlot
+        config.longReadingMoraThreshold = 300
+        let next = LearnedTerm(term: "ハルカゼ", originalFragment: "春風")
+        expectExcludedPrefixHasNoEffect(Self.longAcronym, before: next, rows: [], key: hybridKey, config: config)
+    }
+
+    @Test func reorderedTermsUseCurrentOrderForSoftCap() {
+        let first = LearnedTerm(term: "クロハネ", originalFragment: "黒羽")
+        let second = LearnedTerm(term: "ハルカゼ", originalFragment: "春風")
+        let coordinator = VocabularySyncCoordinator(configuration: oneSlot)
+        for terms in [[first, second], [second, first], [first, second]] {
+            let fresh = VocabularySyncCoordinator(configuration: oneSlot)
+            let reference = fresh.ingest(terms: terms, existingEntries: [], for: e2eKey)
+            let plan = coordinator.ingest(terms: terms, existingEntries: [], for: e2eKey)
+            #expect(reference.readyUpserts.map(\.id) == [terms[0].id])
+            #expect(plan.outcomes == reference.outcomes)
+            #expect(plan.readyUpserts.map(\.id) == reference.readyUpserts.map(\.id))
+            #expect(plan.pendingUpserts.map(\.id) == [terms[1].id])
+            #expect(coordinator.trackedCandidates == fresh.trackedCandidates)
+        }
+    }
+
+    @Test func profileRoundTripMatchesFreshAdmissionForEachKey() {
+        let first = LearnedTerm(term: "クロハネ", originalFragment: "黒羽")
+        let second = LearnedTerm(term: "ハルカゼ", originalFragment: "春風")
+        let row = existingRow(AmiVoiceDictionaryEntry(id: first.id, written: first.term, spoken: "くろはね"),
+                              state: .ignored)
+        let coordinator = VocabularySyncCoordinator(configuration: oneSlot)
+        for key in [e2eKey, hybridKey, e2eKey] {
+            // Only the e2e profile ignores the first ID. Keep input order fixed.
+            let active = key == e2eKey ? [second] : [first, second]
+            let fresh = VocabularySyncCoordinator(configuration: oneSlot)
+            let reference = fresh.ingest(terms: active, existingEntries: [], for: key)
+            let plan = coordinator.ingest(terms: [first, second], existingEntries: [row], for: key)
+            #expect(reference.readyUpserts.map(\.id) == [active[0].id])
+            #expect(Array(plan.outcomes.suffix(active.count)) == reference.outcomes)
+            #expect(plan.readyUpserts.map(\.id) == reference.readyUpserts.map(\.id))
+            #expect(plan.pendingUpserts.map(\.id) == reference.pendingUpserts.map(\.id))
+            #expect(coordinator.trackedCandidates.map(\.learnedTermID) == [active[0].id])
+        }
+    }
+
+    // MARK: - Reconcile vs. terminal engine states
 
     @Test func reconcileNeverResurrectsParkedRows() {
         let archivedTerm = LearnedTerm(term: "クロハネ", originalFragment: "黒羽")
