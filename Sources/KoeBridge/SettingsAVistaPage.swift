@@ -7,7 +7,6 @@ import KoeBridgeCore
 struct SettingsAVistaPage: View {
     @ObservedObject var controller: VoiceController
     @StateObject private var lab = AVistaLab.shared
-    @AppStorage(DeveloperToolsUnlockStore.defaultsKey) private var unlocked = false
 
     var body: some View {
         SettingsPageScrollView(section: .avista, focusRequest: nil) {
@@ -45,10 +44,8 @@ struct SettingsAVistaPage: View {
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(AVistaWindowObserver { lab.stop() })
+        .background(AVistaWindowObserver())
         .onAppear { lab.appeared() }
-        .onDisappear { lab.leave() }
-        .onChange(of: unlocked) { _, value in if !value { lab.leave() } }
     }
     private var symbol: String {
         switch lab.phase {
@@ -68,6 +65,8 @@ struct SettingsAVistaPage: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("選んだプログラムを起動し、一時ファイルへのアクセスを許可します。信頼できるローカル版だけを選んでください。")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
+            Text("手動で選んだファイルのパスは次回も使います。別の設定に移ってもラボは続きます。設定を閉じるか最小化すると停止します。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             LabeledContent("実行ファイル") {
                 Text(lab.executable?.lastPathComponent ?? "未設定").lineLimit(1).truncationMode(.middle)
                 Button("選択…") { lab.pick(binary: true) }.accessibilityLabel("実行ファイルを選択")
@@ -231,27 +230,56 @@ private struct AVistaPreview: NSViewRepresentable {
     }
 }
 
-/// The settings window is reused after closing; disappearance alone is not a reliable stop.
-private struct AVistaWindowObserver: NSViewRepresentable {
-    let stop: () -> Void
-    final class Marker: NSView {
-        var stop: (() -> Void)?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
+/// AppWindows reuses one settings window. Its delegate must outlive the page's marker.
+struct AVistaWindowObserver: NSViewRepresentable {
+    @MainActor final class Monitor: NSObject, NSWindowDelegate {
+        static let shared = Monitor(lab: .shared)
+        private let lab: AVistaLab
+        private weak var observed: NSWindow?
+
+        init(lab: AVistaLab) { self.lab = lab }
+
+        func attach(to window: NSWindow) {
+            guard observed !== window else { return }
+            if observed?.delegate === self { observed?.delegate = nil }
             let nc = NotificationCenter.default
             nc.removeObserver(self)
-            guard let window else { return }
+            observed = window
+            window.delegate = self
             for event in [NSWindow.willCloseNotification, NSWindow.willMiniaturizeNotification] {
                 nc.addObserver(self, selector: #selector(end(_:)), name: event, object: window)
             }
         }
-        @objc private func end(_ note: Notification) { stop?() }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            lab.phase.allowsWindowClose {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "AVistaラボを停止して設定を閉じますか？"
+                alert.informativeText = "進行中の録画や認識を中断します。今回の結果は失われます。"
+                alert.addButton(withTitle: "キャンセル").keyEquivalent = "\u{1b}"
+                alert.addButton(withTitle: "停止して閉じる")
+                return alert.runModal() == .alertSecondButtonReturn
+            }
+        }
+
+        // Only actual window events stop the lab, never a cancelled close request.
+        @objc private func end(_ notification: Notification) { lab.stopIfActive() }
+    }
+
+    final class Marker: NSView {
+        var monitor: Monitor?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            monitor?.attach(to: window)
+        }
     }
     func makeNSView(context: Context) -> Marker {
         let marker = Marker()
-        marker.stop = stop
+        marker.monitor = .shared
         return marker
     }
-    func updateNSView(_ view: Marker, context: Context) { view.stop = stop }
+    func updateNSView(_ view: Marker, context: Context) {}
 }
 #endif

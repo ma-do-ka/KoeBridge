@@ -38,6 +38,12 @@ struct AVistaSession {
         case off, setup, connecting, ready, authorizing, preview, recording, finishing, recognizing
         case result, stopping, failure(AVistaFault)
         case retained(AVistaFault)
+        func allowsWindowClose(confirmStop: () -> Bool) -> Bool {
+            switch self {
+            case .recording, .finishing, .recognizing: return confirmStop()
+            default: return true
+            }
+        }
         var label: String {
             switch self {
             case .off: return "オフ"
@@ -85,6 +91,71 @@ struct AVistaSession {
     }
 }
 
+/// Only picker choices survive a session. A stored path never grants permission to launch.
+struct AVistaSelection {
+    let executable: URL?
+    let manifest: URL?
+    let isDefault: Bool
+
+    private static let executableKey = "avista.manualExecutablePath"
+    private static let manifestKey = "avista.manualManifestPath"
+
+    static func remember(_ url: URL, binary: Bool, in defaults: UserDefaults) {
+        defaults.set(url.path, forKey: binary ? executableKey : manifestKey)
+    }
+
+    static func restore(from defaults: UserDefaults,
+                        discover: () -> (executable: URL, manifest: URL)?) -> Self {
+        func checked(_ key: String, binary: Bool) -> URL? {
+            guard let path = defaults.string(forKey: key), path.hasPrefix("/"),
+                  !path.utf8.contains(0) else { return nil }
+            // Keep the picker path. As in AVistaProcess.start, never turn a leaf
+            // symlink into a trusted regular file by canonicalizing it first.
+            let manager = FileManager.default
+            guard let attributes = try? manager.attributesOfItem(atPath: path),
+                  attributes[.type] as? FileAttributeType == .typeRegular,
+                  binary ? manager.isExecutableFile(atPath: path) : manager.isReadableFile(atPath: path)
+            else { return nil }
+            return URL(fileURLWithPath: path, isDirectory: false)
+        }
+        return resolve(executable: checked(executableKey, binary: true),
+                       manifest: checked(manifestKey, binary: false), discover: discover)
+    }
+
+    static func resolve(executable: URL?, manifest: URL?,
+                        discover: () -> (executable: URL, manifest: URL)?) -> Self {
+        let fallback = executable == nil || manifest == nil ? discover() : nil
+        return Self(executable: executable ?? fallback?.executable,
+                    manifest: manifest ?? fallback?.manifest,
+                    isDefault: executable == nil && manifest == nil && fallback != nil)
+    }
+}
+
+/// Observe the actual key even while the lab page (and its SwiftUI subscriptions) is gone.
+private final class AVistaRelockObserver: NSObject {
+    private let defaults: UserDefaults
+    private let onRelock: @MainActor @Sendable () -> Void
+
+    init(defaults: UserDefaults, onRelock: @escaping @MainActor @Sendable () -> Void) {
+        self.defaults = defaults
+        self.onRelock = onRelock
+        super.init()
+        defaults.addObserver(self, forKeyPath: DeveloperToolsUnlockStore.defaultsKey,
+                             options: [.new], context: nil)
+    }
+    deinit { defaults.removeObserver(self, forKeyPath: DeveloperToolsUnlockStore.defaultsKey) }
+
+    override func observeValue(forKeyPath keyPath: String?, of object: Any?,
+                               change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
+        guard change?[.newKey] as? Bool != true else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { onRelock() }
+        } else {
+            DispatchQueue.main.async(execute: onRelock)
+        }
+    }
+}
+
 @MainActor
 final class AVistaLab: ObservableObject {
     @Published private(set) var state = AVistaSession()
@@ -112,25 +183,38 @@ final class AVistaLab: ObservableObject {
     static let shared = AVistaLab(sidecarRoot: defaultSidecarRoot, temporaryDirectory: FileManager.default.temporaryDirectory,
                                   unlocked: { DeveloperToolsUnlockStore.isUnlocked() },
                                   measurementFolder: AVistaMeasurement.folder)
+    private let defaults: UserDefaults
     private let sidecarRoot: URL
     private let temporaryDirectory: URL
     private let unlocked: () -> Bool
     private let measurementFolder: () throws -> URL
+    private let operations: CaptureOperations
+    private var relockObserver: AVistaRelockObserver?
 
-    init(sidecarRoot: URL, temporaryDirectory: URL, unlocked: @escaping () -> Bool,
-         measurementFolder: @escaping () throws -> URL) {
+    init(defaults: UserDefaults = .standard, sidecarRoot: URL, temporaryDirectory: URL,
+         unlocked: @escaping () -> Bool, measurementFolder: @escaping () throws -> URL,
+         operations: CaptureOperations = CaptureOperations()) {
+        self.defaults = defaults
         self.sidecarRoot = sidecarRoot
         self.temporaryDirectory = temporaryDirectory
         self.unlocked = unlocked
         self.measurementFolder = measurementFolder
+        self.operations = operations
+        relockObserver = AVistaRelockObserver(defaults: defaults) { [weak self] in
+            self?.stopIfActive()
+        }
     }
 
     convenience init(defaults: UserDefaults = .standard, sidecarRoot: URL? = nil,
-                     temporaryDirectory: URL = FileManager.default.temporaryDirectory) {
-        self.init(sidecarRoot: sidecarRoot ?? Self.defaultSidecarRoot,
+                     temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+                     operations: CaptureOperations = CaptureOperations()) {
+        self.init(defaults: defaults,
+                  sidecarRoot: sidecarRoot ?? Self.defaultSidecarRoot,
                   temporaryDirectory: temporaryDirectory,
                   unlocked: { DeveloperToolsUnlockStore.isUnlocked(defaults: defaults) },
-                  measurementFolder: AVistaMeasurement.folder)
+                  measurementFolder: AVistaMeasurement.folder,
+                  operations: operations)
+    }
     }
 
     private enum AfterProbe {
@@ -138,7 +222,6 @@ final class AVistaLab: ObservableObject {
         case connectMPS
     }
     private var afterProbe: AfterProbe?
-    private var isLeaving = false
     private var captureEpoch = AVistaCaptureEpoch()
     private var quitReply: ((Bool) -> Void)?
     // One settings lab may own devices/processes. Nothing registered when the lab is off.
@@ -146,13 +229,12 @@ final class AVistaLab: ObservableObject {
     static func deferApplicationTermination(_ reply: @escaping (Bool) -> Void) -> Bool {
         guard let lab = activeLab else { return false }
         if lab.quitReply == nil {
-            lab.isLeaving = true
             lab.quitReply = reply
             lab.stop()
         }
         return true
     }
-    private var live: Bool { unlocked() && !isLeaving }
+    private var live: Bool { unlocked() && quitReply == nil }
     var phase: AVistaSession.Phase { state.phase }
     var configurable: Bool { phase == .setup && child == nil && files == nil }
     private func set(_ phase: AVistaSession.Phase) { _ = state.enter(phase) }
@@ -185,11 +267,12 @@ final class AVistaLab: ObservableObject {
     func enable() {
         guard live, phase == .off else { return }
         set(.setup)
-        if executable == nil, let found = Self.discoverDefaultSidecar(in: sidecarRoot) {
-            executable = found.executable
-            manifest = found.manifest
-            sidecarIsDefault = true
+        let selection = AVistaSelection.restore(from: defaults) {
+            Self.discoverDefaultSidecar(in: sidecarRoot)
         }
+        executable = selection.executable
+        manifest = selection.manifest
+        sidecarIsDefault = selection.isDefault
     }
     var canSelectCamera: Bool { phase == .setup || phase == .ready || phase == .result }
     var activeCameraName: String? { session == nil ? nil : cameras.selected?.name }
@@ -208,7 +291,12 @@ final class AVistaLab: ObservableObject {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.resolvesAliases = false
-        guard panel.runModal() == .OK, let url = panel.url, live, configurable else { return }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        select(url, binary: binary)
+    }
+    func select(_ url: URL, binary: Bool) {
+        guard live, configurable else { return }
+        AVistaSelection.remember(url, binary: binary, in: defaults)
         if binary { executable = url } else { manifest = url }
         sidecarIsDefault = false
         checkedDevices = nil
@@ -480,12 +568,11 @@ final class AVistaLab: ObservableObject {
         board.clearContents()
         board.setString(result.text, forType: .string)
     }
-    func leave() {
-        isLeaving = true
+    func stopIfActive() {
+        guard phase != .off else { return }
         stop()
     }
     func appeared() {
-        isLeaving = false
         sweep()
     }
     func stop(_ reason: AVistaFault? = nil) {
@@ -559,7 +646,6 @@ final class AVistaLab: ObservableObject {
             manifest = nil
             sidecarIsDefault = false
         }
-        if !confirmed, reply != nil { isLeaving = false }
         reply?(confirmed) // AppKit's normal quit waits for confirmed teardown and unlink.
         if !confirmed, let reason, reason == .cleanup || reason == .teardown { presentUnconfirmedStopAlert(reason) }
     }
