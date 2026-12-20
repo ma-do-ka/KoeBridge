@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import Darwin
+#endif
 import Testing
 @testable import KoeBridgeCore
 
@@ -365,4 +368,100 @@ extension PersistenceRecoveryTests {
         #expect(store.tokenEvents == [usage])
         #expect(try Data(contentsOf: url) == original)
     }
+
+    #if os(macOS)
+    @Test(arguments: [false, true])
+    func failedUsageRecoveryCannotDeleteOrRecreateTheOriginal(_ tryDeletion: Bool) throws {
+        let directory = root()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("usage.json")
+        let now = Date()
+        let old = engine(at: now.addingTimeInterval(-2))
+        var original = try UsageMonitorArchive(fileURL: url)
+        try original.append(engineEvents: [old], tokenEvents: [], now: now)
+        let restored = try Data(contentsOf: url)
+        let damaged = Data("invalid usage".utf8)
+        try damaged.write(to: url)
+        var store = UsageMonitorStore(fileURL: url)
+        let pending = engine(at: now.addingTimeInterval(-1))
+        store.append(engineEvents: [pending], tokenEvents: [], now: now)
+        #expect(store.problem.contains("読み込めません"))
+
+        try restored.write(to: url, options: .atomic)
+        do {
+            try #require(chflags(url.path, UInt32(UF_IMMUTABLE)) == 0)
+            defer { _ = chflags(url.path, 0) }
+            store.append(engineEvents: [], tokenEvents: [], now: now)
+            #expect(store.problem.contains("保存できません"))
+            #expect(store.engineEvents == [old, pending])
+            #expect(try Data(contentsOf: url) == restored)
+        }
+        if tryDeletion {
+            try damaged.write(to: url, options: .atomic)
+            store.deleteAll()
+            #expect(store.problem.contains("削除"))
+            #expect(try Data(contentsOf: url) == damaged)
+        }
+
+        try FileManager.default.removeItem(at: url)
+        let fresh = token(at: now)
+        store.append(engineEvents: [], tokenEvents: [fresh], now: now)
+        #expect(!store.problem.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(store.engineEvents == [old, pending])
+        #expect(store.tokenEvents == [fresh])
+
+        // Only the newly restored original and pending rows may be committed.
+        let replacement = engine(at: now.addingTimeInterval(-3))
+        var repaired = try UsageMonitorArchive(fileURL: url)
+        try repaired.append(engineEvents: [replacement], tokenEvents: [], now: now)
+        store.append(engineEvents: [], tokenEvents: [], now: now)
+        #expect(store.problem.isEmpty)
+        let saved = try UsageMonitorArchive(fileURL: url)
+        #expect(saved.engineEvents == [replacement, pending])
+        #expect(saved.tokenEvents == [fresh])
+    }
+
+    @Test func matchingUsageIDsRequirePrivatePermissionsBeforeRecoverySucceeds() throws {
+        let directory = root()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: directory) }
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("usage.json")
+        try Data("invalid usage".utf8).write(to: url)
+        var store = UsageMonitorStore(fileURL: url)
+        let now = Date()
+        let attempt = engine(at: now)
+        let usage = token(at: now)
+        store.append(engineEvents: [attempt], tokenEvents: [usage], now: now)
+
+        // Model an atomic write that committed every ID but left the mode too broad.
+        try fm.removeItem(at: url)
+        var written = try UsageMonitorArchive(fileURL: url)
+        try written.append(engineEvents: [attempt], tokenEvents: [usage], now: now)
+        var original = try Data(contentsOf: url)
+        original.append(0x0A)
+        try original.write(to: url, options: .atomic)
+        try fm.setAttributes([.posixPermissions: NSNumber(value: 0o644)], ofItemAtPath: url.path)
+        func mode() throws -> Int? {
+            let attributes = try fm.attributesOfItem(atPath: url.path)
+            return (attributes[.posixPermissions] as? NSNumber)?.intValue
+        }
+        do {
+            try #require(chflags(url.path, UInt32(UF_IMMUTABLE)) == 0)
+            defer { _ = chflags(url.path, 0) }
+            store.append(engineEvents: [], tokenEvents: [], now: now)
+            #expect(store.problem.contains("保存できません"))
+            #expect(try mode() == 0o644)
+            #expect(store.engineEvents == [attempt])
+            #expect(store.tokenEvents == [usage])
+        }
+        store.append(engineEvents: [], tokenEvents: [], now: now)
+        #expect(store.problem.isEmpty)
+        #expect(try mode() == 0o600)
+        #expect(try Data(contentsOf: url) == original)
+        #expect(store.engineEvents == [attempt])
+        #expect(store.tokenEvents == [usage])
+    }
+    #endif
 }

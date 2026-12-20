@@ -27,50 +27,56 @@ public struct UsageMonitorStore {
         let engineEvents = engineEvents.filter(\.hasValidDuration)
         let tokenEvents = tokenEvents.filter(\.hasValidCounters)
         let hasPending = !unsavedEngines.isEmpty || !unsavedTokens.isEmpty
-        guard hasPending || !engineEvents.isEmpty || !tokenEvents.isEmpty else { return }
+        guard archive == nil || hasPending || !engineEvents.isEmpty || !tokenEvents.isEmpty else { return }
 
-        // A previous write may have reached disk before setting permissions failed.
-        // Reconcile against the actual file before retrying either kind of failure.
-        // A failed first save can still have no file. A failed read needs a readable original.
-        if archive == nil || (hasPending && FileManager.default.fileExists(atPath: fileURL.path)) {
+        // A retry can start without a file only if the first write never reached disk.
+        var candidate = archive
+        if archive?.hasBackingFile != true || hasPending {
             do {
-                archive = try UsageMonitorArchive(forAppendingTo: fileURL, now: now)
+                candidate = try UsageMonitorArchive(forAppendingTo: fileURL, now: now,
+                                                    allowMissing: archive?.hasBackingFile == false)
             } catch {
+                candidate = nil
                 archive = nil
                 problem = "利用統計を読み込めません。元のデータは保持しています：\(Self.errorMessage(for: error))"
             }
         }
-        unsavedEngines = Self.retained(unsavedEngines + engineEvents, excluding: archive?.engineEvents ?? [],
-                                      at: { $0.at }, maximum: UsageMonitorArchive.maximumEngineEvents, now: now)
-        unsavedTokens = Self.retained(unsavedTokens + tokenEvents, excluding: archive?.tokenEvents ?? [],
-                                     at: { $0.at }, maximum: UsageMonitorArchive.maximumTokenEvents, now: now)
-        guard var store = archive else {
-            // A failed retry may follow a write failure with previously visible saved rows.
-            self.engineEvents = Self.retained(self.engineEvents + engineEvents, at: { $0.at },
-                                             maximum: UsageMonitorArchive.maximumEngineEvents, now: now)
-            self.tokenEvents = Self.retained(self.tokenEvents + tokenEvents, at: { $0.at },
-                                            maximum: UsageMonitorArchive.maximumTokenEvents, now: now)
-            return
+        let engines = unsavedEngines + engineEvents
+        let tokens = unsavedTokens + tokenEvents
+        if var store = candidate {
+            let newEngines = Self.retained(engines, excluding: store.engineEvents, at: { $0.at },
+                                           maximum: UsageMonitorArchive.maximumEngineEvents, now: now)
+            let newTokens = Self.retained(tokens, excluding: store.tokenEvents, at: { $0.at },
+                                          maximum: UsageMonitorArchive.maximumTokenEvents, now: now)
+            do {
+                try store.append(engineEvents: newEngines, tokenEvents: newTokens, now: now)
+                archive = store
+                self.engineEvents = store.engineEvents
+                self.tokenEvents = store.tokenEvents
+                unsavedEngines = []
+                unsavedTokens = []
+                problem = ""
+                return
+            } catch {
+                // Keep only a pristine, never-written archive eligible for first creation.
+                if store.hasBackingFile { archive = nil }
+                problem = "利用統計を保存できません。元のファイルは保持しています：\(Self.errorMessage(for: error))"
+            }
         }
-        do {
-            try store.append(engineEvents: unsavedEngines, tokenEvents: unsavedTokens, now: now)
-            archive = store
-            self.engineEvents = store.engineEvents
-            self.tokenEvents = store.tokenEvents
-            unsavedEngines = []
-            unsavedTokens = []
-            problem = ""
-        } catch {
-            problem = "利用統計を保存できません。元のファイルは保持しています：\(Self.errorMessage(for: error))"
-            self.engineEvents = Self.retained(store.engineEvents + unsavedEngines, at: { $0.at },
-                                             maximum: UsageMonitorArchive.maximumEngineEvents, now: now)
-            self.tokenEvents = Self.retained(store.tokenEvents + unsavedTokens, at: { $0.at },
-                                            maximum: UsageMonitorArchive.maximumTokenEvents, now: now)
-        }
+
+        // Matching IDs are acknowledged only after the snapshot and its permissions are valid.
+        unsavedEngines = Self.retained(engines, at: { $0.at }, maximum: UsageMonitorArchive.maximumEngineEvents, now: now)
+        unsavedTokens = Self.retained(tokens, at: { $0.at }, maximum: UsageMonitorArchive.maximumTokenEvents, now: now)
+        self.engineEvents = Self.retained((candidate?.engineEvents ?? self.engineEvents) + unsavedEngines,
+                                         at: { $0.at }, maximum: UsageMonitorArchive.maximumEngineEvents, now: now)
+        self.tokenEvents = Self.retained((candidate?.tokenEvents ?? self.tokenEvents) + unsavedTokens,
+                                        at: { $0.at }, maximum: UsageMonitorArchive.maximumTokenEvents, now: now)
     }
 
     public mutating func deleteAll() {
-        guard var store = archive else {
+        guard var store = archive,
+              store.hasBackingFile || !FileManager.default.fileExists(atPath: fileURL.path) else {
+            archive = nil
             problem = "統計ファイルを読み込めないため、既存ファイルを安全に削除できません"
             return
         }
@@ -83,6 +89,7 @@ public struct UsageMonitorStore {
             unsavedTokens = []
             problem = ""
         } catch {
+            if store.hasBackingFile { archive = nil }
             problem = "利用統計を削除できません：\(Self.errorMessage(for: error))"
         }
     }

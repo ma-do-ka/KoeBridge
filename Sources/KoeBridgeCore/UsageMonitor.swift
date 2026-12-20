@@ -144,6 +144,8 @@ public struct UsageMonitorArchive {
     public private(set) var engineEvents: [EngineUsageSample]
     public private(set) var tokenEvents: [GeminiTokenSample]
     private let fileURL: URL
+    // An empty snapshot on disk still needs protection, even if chmod failed.
+    private(set) var hasBackingFile = false
     private var needsPruning = false
 
     public static var defaultFileURL: URL {
@@ -168,6 +170,7 @@ public struct UsageMonitorArchive {
             if let size = (attributes[.size] as? NSNumber)?.intValue,
                size > Self.maximumFileBytes { throw ArchiveError.tooLarge }
             let decoded = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: fileURL))
+            hasBackingFile = true
             engineEvents = Self.trim(decoded.engineEvents.filter(\.hasValidDuration), date: { $0.at },
                                      maximum: Self.maximumEngineEvents, now: now)
             tokenEvents = Self.trim(decoded.tokenEvents.filter(\.hasValidCounters), date: { $0.at },
@@ -187,7 +190,10 @@ public struct UsageMonitorArchive {
                                     maximum: Self.maximumEngineEvents, now: now)
         let nextTokens = Self.trim(self.tokenEvents + tokenEvents.filter(\.hasValidCounters), date: { $0.at },
                                    maximum: Self.maximumTokenEvents, now: now)
-        guard needsPruning || nextEngines != self.engineEvents || nextTokens != self.tokenEvents else { return }
+        guard needsPruning || nextEngines != self.engineEvents || nextTokens != self.tokenEvents else {
+            if hasBackingFile { try ensurePrivatePermissions() }
+            return
+        }
         try persist(Snapshot(engineEvents: nextEngines, tokenEvents: nextTokens))
         self.engineEvents = nextEngines
         self.tokenEvents = nextTokens
@@ -216,9 +222,24 @@ public struct UsageMonitorArchive {
         let data = try JSONEncoder().encode(snapshot)
         guard data.count <= Self.maximumFileBytes else { throw ArchiveError.tooLarge }
         try data.write(to: fileURL, options: .atomic)
-        try fm.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
-                             ofItemAtPath: fileURL.path)
+        hasBackingFile = true
+        try ensurePrivatePermissions()
         needsPruning = false
+    }
+
+    private func ensurePrivatePermissions() throws {
+        let fm = FileManager.default
+        func isPrivate() throws -> Bool {
+            let attributes = try fm.attributesOfItem(atPath: fileURL.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            return (attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600
+        }
+        if try !isPrivate() {
+            try fm.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: fileURL.path)
+            guard try isPrivate() else { throw CocoaError(.fileWriteNoPermission) }
+        }
     }
 
     public enum ArchiveError: Error, LocalizedError {
