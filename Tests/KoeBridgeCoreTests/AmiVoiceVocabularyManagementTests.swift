@@ -752,3 +752,186 @@ struct AmiVoiceVocabularyManagementTests {
         #expect(AmiVoiceVocabularyManagementCopy.consentAgreeButton == "同意して有効にする")
     }
 }
+
+extension AmiVoiceVocabularyManagementTests {
+    // NOTE (fixture validity): this suite's profile key is the hybrid engine,
+    // whose payload validation requires a kana `spoken` reading for every
+    // entry. Entries without one are quarantined during snapshot preparation
+    // and the sync returns without ever reaching the transport, so the words
+    // below are real hybrid-valid pairs (written + kana reading).
+
+
+
+
+    @Test
+    func followUpFailureDoesNotLoop() async throws {
+        let suite = "KoeBridge.followUpFailureDoesNotLoop." + UUID().uuidString
+        let (defaults, store, transport, engine, _, management) = try makeManagement(suite: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let insertedA = await engine.upsertEntry(
+            .init(written: "青森", spoken: "あおもり"),
+            for: key,
+            state: .readyToSync
+        )
+        #expect(insertedA)
+
+        let insertedB = await engine.upsertEntry(
+            .init(written: "函館", spoken: "はこだて"),
+            for: key,
+            state: .readyToSync
+        )
+        #expect(insertedB)
+
+        let entryBID = try #require(store.loadEntries().first { zsh.written == "函館" }?.id)
+        let gate = FollowUpFirstReplaceGate()
+        let payloadLog = FollowUpPayloadLog()
+
+        // The first send fails with an unclassified error: the overwrite may
+        // or may not have landed, so the engine leaves its reflection receipt
+        // behind and fences any immediate re-send (the PR #189 design). Later
+        // sends succeed.
+        transport.replaceHandler = { payloads in
+            await payloadLog.append(payloads)
+            await gate.blockFirstReplace()
+            if await payloadLog.all().count == 1 {
+                throw FollowUpReplaceFailure.failed
+            }
+            return payloads
+        }
+
+        await engine.setAutomaticSyncEnabled(true)
+
+        let initialSync = Task {
+            await engine.syncNow(for: key, trigger: .userAction)
+        }
+
+        let started = await waitForFollowUpPOSTCount(1, transport: transport)
+        #expect(started)
+
+        let deleteOutcome = await management.deleteEntry(id: entryBID, for: key)
+        #expect(deleteOutcome.kind == .alreadyInFlight)
+
+        await gate.release()
+
+        var drained = false
+        for _ in 0..<1_000 {
+            if await !engine.isSyncInFlight(for: key) {
+                drained = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(drained)
+        if drained {
+            let initialOutcome = await initialSync.value
+            #expect(initialOutcome.kind == .storeFailure)
+        }
+
+        // The reserved follow-up was attempted but fenced by the leftover
+        // reflection receipt: exactly one POST so far, no blind re-send and
+        // no retry loop.
+        #expect(followUpPOSTCount(in: transport) == 1)
+        #expect(store.pendingReflection(key) != nil)
+
+        // The designed recovery path resolves the interrupted reflection and
+        // delivers the pending state — the deleted word is gone from the set.
+        AmiVoiceDictionarySyncConsentStore(defaults: defaults)
+            .record(copyIdentifier: AmiVoiceVocabularyManagementCopy.consentCopyIdentifier, at: Date())
+        let resumed = await engine.resumeInterruptedSync(for: key)
+        #expect(resumed.kind == .success)
+        #expect(followUpPOSTCount(in: transport) == 2)
+        #expect(store.pendingReflection(key) == nil)
+
+        let payloads = await payloadLog.all()
+        let recoveryPayloads = try #require(payloads.dropFirst().first)
+        #expect(recoveryPayloads.contains { zsh.written == "青森" })
+        #expect(!recoveryPayloads.contains { zsh.written == "函館" })
+
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+        #expect(followUpPOSTCount(in: transport) == 2)
+    }
+}
+
+
+private actor FollowUpFirstReplaceGate {
+    private var firstReplaceStarted = false
+    private var released = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func blockFirstReplace() async {
+        guard !firstReplaceStarted else {
+            return
+        }
+
+        firstReplaceStarted = true
+        let waiters = startWaiters
+        startWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+
+        guard !released else {
+            return
+        }
+
+        await withCheckedContinuation { continuation in
+            releaseWaiters.append(continuation)
+        }
+    }
+
+    func waitForFirstReplaceToStart() async {
+        guard !firstReplaceStarted else {
+            return
+        }
+
+        await withCheckedContinuation { continuation in
+            startWaiters.append(continuation)
+        }
+    }
+
+    func release() {
+        guard !released else {
+            return
+        }
+
+        released = true
+        let waiters = releaseWaiters
+        releaseWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
+}
+
+private actor FollowUpPayloadLog {
+    private var values: [[AmiVoiceDictionaryWordPayload]] = []
+
+    func append(_ payloads: [AmiVoiceDictionaryWordPayload]) {
+        values.append(payloads)
+    }
+
+    func all() -> [[AmiVoiceDictionaryWordPayload]] {
+        values
+    }
+}
+
+private enum FollowUpReplaceFailure: Error {
+    case failed
+}
+
+private func followUpPOSTCount(in transport: MockAmiVoiceDictionaryTransport) -> Int {
+    transport.calls.filter { $0.method == "POST" }.count
+}
+
+private func waitForFollowUpPOSTCount(
+    _ expectedCount: Int,
+    transport: MockAmiVoiceDictionaryTransport
+) async -> Bool {
+    for _ in 0..<5_000 {
+        if followUpPOSTCount(in: transport) >= expectedCount {
+            return true
+        }
+        try? await Task.sleep(nanoseconds: 1_000_000)
+    }
+    return followUpPOSTCount(in: transport) >= expectedCount
+}
