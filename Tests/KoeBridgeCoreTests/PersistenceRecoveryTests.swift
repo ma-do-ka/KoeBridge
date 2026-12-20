@@ -250,3 +250,86 @@ struct PersistenceRecoveryTests {
         #expect(oversized.problem.contains(RecentTranscriptArchive.ArchiveError.tooLarge.errorDescription!))
     }
 }
+
+// MARK: - Usage recovery after an initial read failure
+
+extension PersistenceRecoveryTests {
+    @Test func restoredUsageMergesRetainedSamplesOnceAfterRepeatedReadFailures() throws {
+        let directory = root()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("usage.json")
+        let now = Date()
+        let earlier = now.addingTimeInterval(-120)
+        let expiring = earlier.addingTimeInterval(-Double(UsageMonitorArchive.retentionDays) * 86_400 + 60)
+        let oldEngine = engine(at: earlier.addingTimeInterval(-1))
+        let oldToken = token(at: earlier.addingTimeInterval(-1))
+        var original = try UsageMonitorArchive(fileURL: url)
+        try original.append(engineEvents: [engine(at: expiring), oldEngine],
+                            tokenEvents: [token(at: expiring), oldToken], now: earlier)
+        let restored = try Data(contentsOf: url)
+        let damaged = Data("invalid usage".utf8)
+        try damaged.write(to: url)
+        var store = UsageMonitorStore(fileURL: url)
+        #expect(!store.problem.isEmpty)
+
+        let pendingEngine = engine(at: earlier)
+        let pendingToken = token(at: earlier.addingTimeInterval(1))
+        store.append(engineEvents: [engine(at: expiring), pendingEngine],
+                     tokenEvents: [token(at: expiring)], now: earlier)
+        #expect(try Data(contentsOf: url) == damaged)
+        store.append(engineEvents: [], tokenEvents: [pendingToken], now: now)
+        #expect(try Data(contentsOf: url) == damaged)
+        store.deleteAll()
+        #expect(store.problem.contains("削除"))
+        #expect(store.engineEvents == [pendingEngine])
+        #expect(store.tokenEvents == [pendingToken])
+        #expect(try Data(contentsOf: url) == damaged)
+
+        // Loading the restored file also prunes its expired rows.
+        try restored.write(to: url, options: .atomic)
+        let freshEngine = engine(at: now)
+        let freshToken = token(at: now)
+        store.append(engineEvents: [freshEngine], tokenEvents: [freshToken], now: now)
+        let engines = [oldEngine, pendingEngine, freshEngine]
+        let tokens = [oldToken, pendingToken, freshToken]
+        #expect(store.problem.isEmpty)
+        #expect(store.engineEvents == engines)
+        #expect(store.tokenEvents == tokens)
+        let saved = try UsageMonitorArchive(fileURL: url)
+        #expect(saved.engineEvents == engines)
+        #expect(saved.tokenEvents == tokens)
+
+        let next = token(at: now.addingTimeInterval(1))
+        store.append(engineEvents: [], tokenEvents: [next], now: next.at)
+        let reopened = UsageMonitorStore(fileURL: url)
+        #expect(reopened.problem.isEmpty)
+        #expect(reopened.engineEvents == engines)
+        #expect(reopened.tokenEvents == tokens + [next])
+    }
+
+    @Test func restoredUsageDoesNotReplayAlreadyWrittenIDs() throws {
+        let directory = root()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("usage.json")
+        try Data("invalid usage".utf8).write(to: url)
+        var store = UsageMonitorStore(fileURL: url)
+        let now = Date()
+        let pendingEngine = engine(at: now)
+        let pendingToken = token(at: now)
+        store.append(engineEvents: [pendingEngine], tokenEvents: [pendingToken], now: now)
+
+        // Model a snapshot already on disk when setting permissions failed after atomic write.
+        let backup = directory.appendingPathComponent("backup.json")
+        var written = try UsageMonitorArchive(fileURL: backup)
+        try written.append(engineEvents: [pendingEngine], tokenEvents: [pendingToken], now: now)
+        try Data(contentsOf: backup).write(to: url, options: .atomic)
+        let distinctEngine = engine(at: now)
+        let distinctToken = token(at: now)
+        store.append(engineEvents: [distinctEngine], tokenEvents: [distinctToken], now: now)
+        #expect(store.problem.isEmpty)
+        let saved = try UsageMonitorArchive(fileURL: url)
+        #expect(saved.engineEvents == [pendingEngine, distinctEngine])
+        #expect(saved.tokenEvents == [pendingToken, distinctToken])
+    }
+}
