@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import AVFoundation
 import Foundation
 import Testing
@@ -57,6 +58,37 @@ struct MicrophoneNoticeBindingTests {
             noticeState: .startUnavailable, automationGranted: true, guideNeedsAttention: true))
         #expect(StatusPopoverPermissionCardPolicy.title(
             noticeState: nil, automationGranted: true, guideNeedsAttention: false) == "権限はすべて正常")
+    }
+
+    @MainActor @Test func statusItemDescriptionFollowsTheDisplayedSymbol() {
+        let notice = MicrophoneNotice(state: .permissionDenied)
+        let warning = "KoeBridge、\(notice.menuBarTooltip)"
+        let cases: [(recording: Bool, notice: MicrophoneNotice?, symbols: [String],
+                     description: String, toolTip: String?)] = [
+            (false, nil, ["waveform"], "KoeBridge", nil),
+            (true, nil, ["record.circle"], "KoeBridge、録音中", nil),
+            (false, notice, ["waveform.badge.exclamationmark"], warning, notice.menuBarTooltip),
+            (true, notice, ["record.circle"], "KoeBridge、録音中", nil),
+            (false, notice, ["waveform.badge.exclamationmark", "exclamationmark.triangle.fill"],
+             warning, notice.menuBarTooltip)
+        ]
+
+        for entry in cases {
+            let image = NSImage(size: NSSize(width: 1, height: 1))
+            var symbols: [String] = []
+            var descriptions: [String] = []
+            let appearance = KoeBridgeAppDelegate.statusItemAppearance(
+                isRecording: entry.recording, microphoneNotice: entry.notice
+            ) { symbol, description in
+                symbols.append(symbol)
+                descriptions.append(description)
+                return symbol == entry.symbols.last ? image : nil
+            }
+            #expect(symbols == entry.symbols)
+            #expect(descriptions == Array(repeating: entry.description, count: entry.symbols.count))
+            #expect(appearance.image === image)
+            #expect(appearance.toolTip == entry.toolTip)
+        }
     }
 
     @Test func restartHelperPassesTheProcessIDAndBundlePathAsSeparateArguments() {
