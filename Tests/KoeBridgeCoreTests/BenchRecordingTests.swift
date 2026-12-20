@@ -264,3 +264,125 @@ struct BenchRecordingTests {
         #expect(FileManager.default.fileExists(atPath: secondWAV.path))
     }
 }
+
+extension BenchRecordingTests {
+    @Test(arguments: [false, true])
+    func recordingPreservesExistingParents(defaultLayout: Bool) throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent("BenchHome-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: home) }
+        // Exercise the default layout with an isolated home, never the user's recordings.
+        let audio = defaultLayout ? BenchRecordingProgressStore.defaultAudioDirectory(in: home)
+            : home.appendingPathComponent("shared", isDirectory: true)
+        let state = defaultLayout ? audio : home.appendingPathComponent("state", isDirectory: true)
+        let json = state.appendingPathComponent("recording-progress.json")
+        for parent in Set([audio, state]) {
+            try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent.path)
+        }
+        var store = BenchRecordingProgressStore(audioDirectory: audio, progressFileURL: json)
+        let item = try #require(BenchRecordingItem.all.first)
+        for count in [3200, 6400] {
+            try store.saveRecording(for: item, pcm16LE: Data(count: count))
+            #expect(try mode(audio) == 0o755)
+            #expect(try mode(state) == 0o755)
+            #expect(try mode(store.audioFileURL(for: item)) == 0o600)
+            #expect(try mode(json) == 0o600)
+        }
+    }
+
+    @Test func publishAndRestoreStayWithVerifiedDescriptors() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("BenchPinned-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        let parent = root.appendingPathComponent("parent", isDirectory: true)
+        let moved = root.appendingPathComponent("moved", isDirectory: true)
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        try fm.setAttributes([.posixPermissions: 0o777], ofItemAtPath: parent.path)
+        let dir = try ArchiveDirectory.descriptor(parent)
+        defer { _ = close(dir) }
+        let original = Data([1])
+        let replacement = Data([2])
+        let decoy = Data([3])
+        let name = "clip.wav"
+        let backup = try BenchRecordingProgressStore.StagedFile(in: dir) { try $0.write(contentsOf: original) }
+        let next = try BenchRecordingProgressStore.StagedFile(in: dir) { try $0.write(contentsOf: replacement) }
+
+        // Swap the parent path and both staging names after verification, before either rename.
+        try fm.moveItem(at: parent, to: moved)
+        try fm.createDirectory(at: parent, withIntermediateDirectories: false)
+        try decoy.write(to: parent.appendingPathComponent(name))
+        let stages = try fm.contentsOfDirectory(at: moved, includingPropertiesForKeys: nil)
+        try #require(stages.count == 2)
+        for stage in stages {
+            #expect(try mode(stage) == 0o700)
+            let source = try #require(try fm.contentsOfDirectory(atPath: stage.path).first)
+            #expect(try mode(stage.appendingPathComponent(source)) == 0o600)
+            try fm.moveItem(at: stage, to: moved.appendingPathComponent(UUID().uuidString))
+            try fm.createDirectory(at: stage, withIntermediateDirectories: false)
+            try decoy.write(to: stage.appendingPathComponent(source))
+        }
+        try next.install(as: name)
+        #expect(try Data(contentsOf: moved.appendingPathComponent(name)) == replacement)
+        #expect(try Data(contentsOf: parent.appendingPathComponent(name)) == decoy)
+        try backup.install(as: name)
+        #expect(try Data(contentsOf: moved.appendingPathComponent(name)) == original)
+        #expect(try mode(moved.appendingPathComponent(name)) == 0o600)
+        #expect(try Data(contentsOf: parent.appendingPathComponent(name)) == decoy)
+        #expect(try mode(moved) == 0o777)
+    }
+
+    @Test func substitutedStagedInodeCannotBePublished() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("BenchInode-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let dir = try ArchiveDirectory.descriptor(root)
+        defer { _ = close(dir) }
+        let staged = try BenchRecordingProgressStore.StagedFile(in: dir) { try $0.write(contentsOf: Data([1])) }
+        let stage = try #require(try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first)
+        let source = try #require(try fm.contentsOfDirectory(at: stage, includingPropertiesForKeys: nil).first)
+        try fm.removeItem(at: source)
+        try Data([2]).write(to: source)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: source.path)
+        #expect(throws: (any Error).self) { try staged.install(as: "clip.wav") }
+        #expect(!fm.fileExists(atPath: root.appendingPathComponent("clip.wav").path))
+        #expect(try Data(contentsOf: source) == Data([2]))
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func ancestorLinkRejectsRecordingWithoutTouchingTarget(linkProgress: Bool, existing: Bool) throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("BenchAncestor-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        let target = root.appendingPathComponent("target", isDirectory: true)
+        let alias = root.appendingPathComponent("alias", isDirectory: true)
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: alias, withDestinationURL: target)
+        let audio = (linkProgress ? root : alias).appendingPathComponent("audio", isDirectory: true)
+        let state = (linkProgress ? alias : root).appendingPathComponent("state", isDirectory: true)
+        let json = state.appendingPathComponent("recording-progress.json")
+        let item = try #require(BenchRecordingItem.all.first)
+        let wav = audio.appendingPathComponent(item.fileName)
+        let linkedParent = target.appendingPathComponent(linkProgress ? "state" : "audio", isDirectory: true)
+        let linkedFile = linkedParent.appendingPathComponent(linkProgress ? json.lastPathComponent : item.fileName)
+        if existing {
+            try fm.createDirectory(at: linkedParent, withIntermediateDirectories: false)
+            try Data([7]).write(to: linkedFile)
+            try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: linkedFile.path)
+        }
+        var store = BenchRecordingProgressStore(audioDirectory: audio, progressFileURL: json)
+        #expect(throws: (any Error).self) {
+            _ = try store.saveRecording(for: item, pcm16LE: Data(count: 3200))
+        }
+        #expect(store.entries.isEmpty)
+        #expect(!fm.fileExists(atPath: (linkProgress ? wav : json).path))
+        if existing {
+            #expect(try Data(contentsOf: linkedFile) == Data([7]))
+            #expect(try mode(linkedFile) == 0o644)
+            #expect(try fm.contentsOfDirectory(atPath: linkedParent.path) == [linkedFile.lastPathComponent])
+        } else {
+            #expect(try fm.contentsOfDirectory(atPath: target.path).isEmpty)
+        }
+    }
+}
