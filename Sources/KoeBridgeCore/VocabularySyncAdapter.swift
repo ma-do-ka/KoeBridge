@@ -67,27 +67,22 @@ public final class VocabularySyncCoordinator: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let tracker = CandidateSetTracker()
-    private let pipeline: VocabularyCandidatePipeline
+    private let configuration: VocabularyCandidatePipeline.Configuration
+    private var lastCandidates: [VocabularyCandidate] = []
 
     public init(configuration: VocabularyCandidatePipeline.Configuration = .default) {
-        pipeline = VocabularyCandidatePipeline(config: configuration, candidateSetTracker: tracker)
+        self.configuration = configuration
     }
 
-    /// The admitted (ready) candidate set the guards currently see.
+    /// The admitted candidates from the last completed pass, in store order.
     public var trackedCandidates: [VocabularyCandidate] {
-        tracker.trackedCandidates
+        lock.lock()
+        defer { lock.unlock() }
+        return lastCandidates
     }
 
-    /// Processes every term in store order and returns the reconcile plan.
-    ///
-    /// Tracked candidates whose learned term is no longer in `terms` are
-    /// evicted first, so a deleted term's old written form stops colliding and
-    /// counting toward the caps. Before a term is evaluated its own previous
-    /// seed is removed, so a term never collides with its earlier written form
-    /// and the tracked set always equals the current ready set. Ingesting the
-    /// same store twice therefore yields identical tracker state and an
-    /// equivalent plan.
+    /// Each pass starts empty: only earlier admissions for this key and this
+    /// store order may influence the duplicate-reading and cap guards.
     @discardableResult
     public func ingest(
         terms: [LearnedTerm],
@@ -97,53 +92,23 @@ public final class VocabularySyncCoordinator: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         var plan = Plan()
-        let termIDs = Set(terms.map(\.id))
-        for candidate in tracker.trackedCandidates where !termIDs.contains(candidate.learnedTermID) {
-            tracker.removeCandidate(learnedTermID: candidate.learnedTermID)
-        }
-        for term in terms {
-            tracker.removeCandidate(learnedTermID: term.id)
-            let outcome = pipeline.process(term)
-            plan.outcomes.append(outcome)
-            if case .ready(let candidate) = outcome {
-                tracker.seedCandidate(candidate)
-            }
-        }
-
+        let tracker = CandidateSetTracker()
+        let pipeline = VocabularyCandidatePipeline(config: configuration, candidateSetTracker: tracker)
+        var termIDs = Set<UUID>()
         let rowsByID = Dictionary(
             existingEntries.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        for (term, outcome) in zip(terms, plan.outcomes) {
+        for term in terms {
+            // A repeated ID must not collide with its own earlier form.
+            if !termIDs.insert(term.id).inserted {
+                tracker.removeCandidate(learnedTermID: term.id)
+            }
+            let outcome = pipeline.process(term)
+            plan.outcomes.append(outcome)
             switch outcome {
             case .ready(let candidate):
-                let entry = VocabularySyncAdapter.entry(for: candidate)
-                // B-1's own validator is the single gate here.
-                guard (try? AmiVoiceDictionaryValidator.payload(for: entry, engine: key.engine)) != nil else {
-                    continue
-                }
-                if let existing = rowsByID[entry.id] {
-                    // `isProtected` marks user-approved and manually edited
-                    // rows (TS-03): reconcile never overwrites, re-reads, or
-                    // demotes them — pipeline outcomes apply only to
-                    // unprotected rows and genuinely new terms.
-                    if existing.isProtected { continue }
-                    if let state = existing.engineState(for: key)?.state {
-                        // `.archived` and `.ignored` are terminal states the sync
-                        // side owns (delete-all archive, manual ignore); reconcile
-                        // never resurrects them into an upload.
-                        if state == .archived || state == .ignored {
-                            continue
-                        }
-                        // Do not churn rows whose recorded engine state is already
-                        // deliberate for identical content: synced/queued rows stay,
-                        // and quarantined/held rows are not silently re-admitted.
-                        if state != .candidate, Self.dictionaryContentMatches(existing, entry) {
-                            continue
-                        }
-                    }
-                }
-                plan.readyUpserts.append(entry)
+                Self.reconcileReady(candidate, existing: rowsByID[term.id], for: key, tracker: tracker, plan: &plan)
             case .pendingReview(_, let candidate):
                 let entry = AmiVoiceDictionaryEntry(
                     id: candidate.learnedTermID,
@@ -185,7 +150,36 @@ public final class VocabularySyncCoordinator: @unchecked Sendable {
                   state != .archived else { continue }
             plan.archivedIDs.append(row.id)
         }
+        lastCandidates = tracker.trackedCandidates
         return plan
+    }
+
+    /// Keep validation, tracker admission and the upsert decision together.
+    static func reconcileReady(
+        _ candidate: VocabularyCandidate,
+        existing: AmiVoiceDictionaryEntry?,
+        for key: AmiVoiceDictionaryProfileKey,
+        tracker: CandidateSetTracker,
+        plan: inout Plan
+    ) {
+        let entry = VocabularySyncAdapter.entry(for: candidate)
+        guard (try? AmiVoiceDictionaryValidator.payload(for: entry, engine: key.engine)) != nil else { return }
+        if let existing {
+            // A protected edit supersedes the learned form. Terminal states
+            // belong to the sync engine and cannot be resurrected here.
+            guard !existing.isProtected else { return }
+            if let state = existing.engineState(for: key)?.state {
+                guard state != .archived, state != .ignored else { return }
+                if state != .candidate, dictionaryContentMatches(existing, entry) {
+                    // Unchanged queued/synced rows still participate without
+                    // another upsert. Held and quarantined rows do not.
+                    if state.participatesInSnapshot { tracker.addCandidate(candidate) }
+                    return
+                }
+            }
+        }
+        tracker.addCandidate(candidate)
+        plan.readyUpserts.append(entry)
     }
 
     /// Mirrors the content comparison `upsertEntry` uses to detect changes.

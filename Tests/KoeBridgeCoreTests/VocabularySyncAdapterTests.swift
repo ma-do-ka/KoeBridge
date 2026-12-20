@@ -273,28 +273,64 @@ struct VocabularySyncAdapterTests {
                                         key: e2eKey, config: oneSlot)
     }
 
-    // Exercise the actual validator only if a pipeline-ready long spelling
-    // reaches its rejection boundary. An adapter-only fabricated outcome
-    // would bypass the coordinator's tracker.
-    private static let longAcronym = LearnedTerm(term: String(repeating: "W", count: 60),
-                                                originalFragment: String(repeating: "だぶりゅー", count: 60))
-    private static var hybridRejectsLongSpelling: Bool {
-        var config = VocabularyCandidatePipeline.Configuration()
-        config.longReadingMoraThreshold = 300
-        guard case .ready(let candidate) = VocabularyCandidatePipeline(config: config).process(longAcronym) else {
-            return false
+    @Test func validationRejectedRowDoesNotConsumeSoftCap() {
+        // A real .ready term cannot fail B-1 today: intake rejects empty
+        // spellings, forbidden scalars are held/excluded (including .other
+        // tokens), and the nonempty B-2 reading alphabet is a subset of
+        // Hybrid's. The adapter supplies neither E2E alternative nor bias.
+        // Exercise the coordinator's actual admission boundary directly.
+        let term = LearnedTerm(term: "クロ\tハネ", originalFragment: "くろはね")
+        let tracker = CandidateSetTracker()
+        let pipeline = VocabularyCandidatePipeline(config: oneSlot, candidateSetTracker: tracker)
+        guard case .pendingReview(.invalidWrittenCharacters, let invalid) = pipeline.process(term) else {
+            Issue.record("the pipeline must hold an internal tab before admission")
+            return
         }
-        let entry = VocabularySyncAdapter.entry(for: candidate)
-        return (try? AmiVoiceDictionaryValidator.payload(for: entry, engine: .hybridJapaneseConversation)) == nil
+        #expect(invalid.reading == "くろはね")
+        #expect(throws: AmiVoiceDictionaryValidationFailure.forbiddenWrittenCharacter) {
+            try AmiVoiceDictionaryValidator.payload(for: VocabularySyncAdapter.entry(for: invalid), engine: hybridKey.engine)
+        }
+        var plan = VocabularySyncCoordinator.Plan()
+        VocabularySyncCoordinator.reconcileReady(invalid, existing: nil, for: hybridKey, tracker: tracker, plan: &plan)
+        #expect(plan.readyUpserts.isEmpty)
+        #expect(tracker.trackedCandidates.isEmpty)
+
+        // Same reading, different spelling: a stray seed would trip both guards.
+        let next = LearnedTerm(term: "くろはね", originalFragment: "黒羽")
+        let fresh = VocabularySyncCoordinator(configuration: oneSlot)
+        let reference = fresh.ingest(terms: [next], existingEntries: [], for: hybridKey)
+        let actual = VocabularySyncCoordinator(configuration: oneSlot)
+        let held = actual.ingest(terms: [term, next], existingEntries: [], for: hybridKey)
+        #expect(Array(held.outcomes.dropFirst()) == reference.outcomes)
+        #expect(actual.trackedCandidates == fresh.trackedCandidates)
+
+        let outcome = pipeline.process(next)
+        #expect([outcome] == reference.outcomes)
+        guard case .ready(let candidate) = outcome else {
+            Issue.record("a rejected candidate affected the next term")
+            return
+        }
+        VocabularySyncCoordinator.reconcileReady(candidate, existing: nil, for: hybridKey, tracker: tracker, plan: &plan)
+        #expect(plan.readyUpserts.map(\.id) == [next.id])
+        #expect(tracker.trackedCandidates == fresh.trackedCandidates)
     }
 
-    @Test(.enabled(if: VocabularySyncAdapterTests.hybridRejectsLongSpelling,
-                   "Requires a pipeline-ready spelling rejected by Hybrid validation"))
-    func validationRejectedRowDoesNotConsumeSoftCap() {
-        var config = oneSlot
-        config.longReadingMoraThreshold = 300
+    @Test func unchangedRowsCountOnlyWhenParticipatingInSnapshot() {
+        let first = LearnedTerm(term: "クロハネ", originalFragment: "黒羽")
         let next = LearnedTerm(term: "ハルカゼ", originalFragment: "春風")
-        expectExcludedPrefixHasNoEffect(Self.longAcronym, before: next, rows: [], key: hybridKey, config: config)
+        let entry = AmiVoiceDictionaryEntry(id: first.id, written: first.term, spoken: "くろはね")
+        for state in [AmiVoiceDictionaryEntryState.readyToSync, .autoSynced] {
+            let coordinator = VocabularySyncCoordinator(configuration: oneSlot)
+            let plan = coordinator.ingest(terms: [first, next], existingEntries: [existingRow(entry, state: state)],
+                                          for: e2eKey)
+            #expect(plan.readyUpserts.isEmpty)
+            #expect(plan.pendingUpserts.map(\.id) == [next.id])
+            #expect(coordinator.trackedCandidates.map(\.learnedTermID) == [first.id])
+        }
+        for state in [AmiVoiceDictionaryEntryState.pendingReview, .syncFailed, .autoDisabled] {
+            expectExcludedPrefixHasNoEffect(first, before: next, rows: [existingRow(entry, state: state)],
+                                            key: e2eKey, config: oneSlot)
+        }
     }
 
     @Test func reorderedTermsUseCurrentOrderForSoftCap() {
