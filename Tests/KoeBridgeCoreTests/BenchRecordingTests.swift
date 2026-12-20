@@ -267,6 +267,64 @@ struct BenchRecordingTests {
 
 extension BenchRecordingTests {
     @Test(arguments: [false, true])
+    func defaultRecordingLayout(linkedCache: Bool) throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("BenchCache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        let home = root.appendingPathComponent("home", isDirectory: true)
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        let cache = home.appendingPathComponent(".cache", isDirectory: true)
+        let target = linkedCache ? root.appendingPathComponent("external", isDirectory: true) : cache
+        try fm.createDirectory(at: target, withIntermediateDirectories: false)
+        if linkedCache {
+            try fm.createSymbolicLink(at: cache, withDestinationURL: target)
+        }
+
+        let bench = target.appendingPathComponent("koebridge-bench", isDirectory: true)
+        let expected = bench.appendingPathComponent("audio", isDirectory: true)
+        let audio = BenchRecordingProgressStore.defaultAudioDirectory(in: home)
+        #expect(audio.path == expected.path)
+        let json = audio.appendingPathComponent("recording-progress.json")
+        var store = BenchRecordingProgressStore(audioDirectory: audio, progressFileURL: json)
+        let item = try #require(BenchRecordingItem.all.first)
+        try store.saveRecording(for: item, pcm16LE: Data(count: 3200))
+        #expect(try mode(bench) == 0o700)
+        #expect(try mode(expected) == 0o700)
+        #expect(try mode(expected.appendingPathComponent(item.fileName)) == 0o600)
+        #expect(try mode(expected.appendingPathComponent("recording-progress.json")) == 0o600)
+
+        if linkedCache {
+            try fm.removeItem(at: cache)
+            try fm.createDirectory(at: cache, withIntermediateDirectories: false)
+            let rebuilt = BenchRecordingProgressStore.defaultAudioDirectory(in: home)
+            #expect(rebuilt.path == cache.appendingPathComponent("koebridge-bench/audio", isDirectory: true).path)
+        }
+    }
+
+    @Test(arguments: ["koebridge-bench", "audio"])
+    func defaultRecordingRejectsLinksBelowCache(component: String) throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent("BenchChild-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: home) }
+        let target = home.appendingPathComponent("target", isDirectory: true)
+        let bench = home.appendingPathComponent(".cache/koebridge-bench", isDirectory: true)
+        let link = component == "audio" ? bench.appendingPathComponent("audio", isDirectory: true) : bench
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        try fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: link, withDestinationURL: target)
+
+        let audio = BenchRecordingProgressStore.defaultAudioDirectory(in: home)
+        let json = audio.appendingPathComponent("recording-progress.json")
+        var store = BenchRecordingProgressStore(audioDirectory: audio, progressFileURL: json)
+        let item = try #require(BenchRecordingItem.all.first)
+        #expect(throws: POSIXError.self) {
+            _ = try store.saveRecording(for: item, pcm16LE: Data(count: 3200))
+        }
+        #expect(try fm.contentsOfDirectory(atPath: target.path).isEmpty)
+    }
+
+    @Test(arguments: [false, true])
     func recordingPreservesExistingParents(defaultLayout: Bool) throws {
         let fm = FileManager.default
         let home = fm.temporaryDirectory.appendingPathComponent("BenchHome-\(UUID().uuidString)", isDirectory: true)
