@@ -269,7 +269,19 @@ struct AVistaLabTests {
             _ = try hello(["devices": ["cpu": false, "mps": false]])
         }
     }
-    @MainActor @Test func sidecarReceivesFallbackOnlyForMPS() async throws {
+    // Keep the real five-second hello deadline. Parallel suites can occupy the
+    // test runner's MainActor beyond it, so give each handshake test its own
+    // process. Throwing requirements propagate any failure to the parent.
+    @Test func sidecarReceivesFallbackOnlyForMPS() async throws {
+        #if compiler(>=6.2)
+        try await #require(processExitsWith: .success) {
+            try await AVistaLabTests.verifyChildEnvironment()
+        }
+        #else
+        try await Self.verifyChildEnvironment()
+        #endif
+    }
+    @MainActor private static func verifyChildEnvironment() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
@@ -294,7 +306,7 @@ struct AVistaLabTests {
             do {
                 _ = try await process.start(executable: executable, manifest: manifest)
                 let observed = try String(contentsOf: manifest.appendingPathExtension("observed"), encoding: .utf8)
-                #expect(observed == (device == "mps" ? "1" : "unset"))
+                try #require(observed == (device == "mps" ? "1" : "unset"))
                 try fm.removeItem(at: manifest.appendingPathExtension("observed"))
             } catch {
                 try await process.stop()
@@ -304,7 +316,16 @@ struct AVistaLabTests {
             try files.dispose()
         }
     }
-    @MainActor @Test func automaticConnectionRelaunchesForMPSOnlyAndRespectsExplicitDevices() async throws {
+    @Test func automaticConnectionRelaunchesForMPSOnlyAndRespectsExplicitDevices() async throws {
+        #if compiler(>=6.2)
+        try await #require(processExitsWith: .success) {
+            try await AVistaLabTests.verifyDeviceConnections()
+        }
+        #else
+        try await Self.verifyDeviceConnections()
+        #endif
+    }
+    @MainActor private static func verifyDeviceConnections() async throws {
         let fm = FileManager.default
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -340,17 +361,18 @@ struct AVistaLabTests {
         for (devices, expected) in [("false true", "mps"), ("true false", "auto"), ("true true", "auto")] {
             try Data("\(devices)\n".utf8).write(to: manifest)
             lab.enable()
-            #expect(lab.checkedDevices == nil)
+            try #require(lab.checkedDevices == nil)
             lab.connect()
             try await waitForConnectionOrStop()
-            #expect(lab.phase == .ready)
-            #expect(lab.device == expected)
-            #expect(lab.hello?.sidecar_version == (expected == "mps" ? "1.0.1" : "1.0.0"))
+            let phase = lab.phase, device = lab.device, version = lab.hello?.sidecar_version
             lab.stop()
             try await waitForConnectionOrStop()
-            #expect(lab.phase == .off)
+            try #require(phase == .ready)
+            try #require(device == expected)
+            try #require(version == (expected == "mps" ? "1.0.1" : "1.0.0"))
+            try #require(lab.phase == .off)
             let launches = try String(contentsOf: observed, encoding: .utf8)
-            #expect(launches == (expected == "mps" ? "unset\n1\n" : "unset\n"))
+            try #require(launches == (expected == "mps" ? "unset\n1\n" : "unset\n"))
             try fm.removeItem(at: observed)
         }
         // An explicit selection cannot switch to the other device if availability changes.
@@ -359,16 +381,17 @@ struct AVistaLabTests {
             lab.enable()
             lab.connect(checkDevicesOnly: true)
             try await waitForConnectionOrStop()
-            #expect(lab.phase == .setup)
+            try #require(lab.phase == .setup)
             lab.selectDevice(choice)
-            #expect(lab.device == choice)
+            try #require(lab.device == choice)
             try Data("\(remaining)\n".utf8).write(to: manifest)
             lab.connect()
             try await waitForConnectionOrStop()
-            #expect(lab.phase == .failure(.remote("device_unavailable")))
-            #expect(lab.hello == nil)
+            let phase = lab.phase, hello = lab.hello
             lab.stop()
             try await waitForConnectionOrStop()
+            try #require(phase == .failure(.remote("device_unavailable")))
+            try #require(hello == nil)
         }
     }
     @Test func helloAcceptsExtraField() throws {
