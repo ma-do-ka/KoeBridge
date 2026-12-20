@@ -752,3 +752,165 @@ struct AmiVoiceVocabularyManagementTests {
         #expect(AmiVoiceVocabularyManagementCopy.consentAgreeButton == "同意して有効にする")
     }
 }
+
+extension AmiVoiceVocabularyManagementTests {
+    // NOTE (fixture validity): this suite's profile key is the hybrid engine,
+    // whose payload validation requires a kana `spoken` reading for every
+    // entry. Entries without one are quarantined during snapshot preparation
+    // and the sync returns without ever reaching the transport, so the words
+    // below are real hybrid-valid pairs (written + kana reading).
+
+
+
+
+
+
+    @Test
+    func deleteDuringResumeReservesFollowUp() async throws {
+        let suite = "KoeBridge.deleteDuringResumeReservesFollowUp." + UUID().uuidString
+        let (defaults, store, transport, engine, _, management) = try makeManagement(suite: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let insertedA = await engine.upsertEntry(
+            .init(written: "青森", spoken: "あおもり"),
+            for: key,
+            state: .readyToSync
+        )
+        #expect(insertedA)
+
+        let insertedB = await engine.upsertEntry(
+            .init(written: "函館", spoken: "はこだて"),
+            for: key,
+            state: .readyToSync
+        )
+        #expect(insertedB)
+
+        let entryBID = try #require(store.loadEntries().first { $0.written == "函館" }?.id)
+        let gate = FollowUpFirstReplaceGate()
+        let payloadLog = FollowUpPayloadLog()
+
+        await engine.setAutomaticSyncEnabled(true)
+
+        // Run one ordinary sync first so the profile exists (the resume path
+        // requires a stored profile) and both entries are on the server set.
+        let initialOutcome = await engine.syncNow(for: key, trigger: .userAction)
+        #expect(initialOutcome.kind == .success)
+        #expect(followUpPOSTCount(in: transport) == 1)
+
+        // Seed an interrupted reflection, the state resumeInterruptedSync
+        // recovers (same pattern as the monitoring suite).
+        let token = try #require(store.beginReflection(key, replacing: nil))
+        store.releaseReflection(key, ownedBy: token)
+        AmiVoiceDictionarySyncConsentStore(defaults: defaults)
+            .record(copyIdentifier: AmiVoiceVocabularyManagementCopy.consentCopyIdentifier, at: Date())
+
+        transport.replaceHandler = { payloads in
+            await payloadLog.append(payloads)
+            await gate.blockFirstReplace()
+            return payloads
+        }
+
+        let resume = Task {
+            await engine.resumeInterruptedSync(for: key)
+        }
+
+        let started = await waitForFollowUpPOSTCount(2, transport: transport)
+        #expect(started)
+
+        let deleteOutcome = await management.deleteEntry(id: entryBID, for: key)
+        #expect(deleteOutcome.kind == .alreadyInFlight)
+
+        await gate.release()
+
+        let reachedFollowUp = await waitForFollowUpPOSTCount(3, transport: transport)
+        #expect(reachedFollowUp)
+
+        var drained = false
+        for _ in 0..<1_000 {
+            if await !engine.isSyncInFlight(for: key) {
+                drained = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(drained)
+        if drained {
+            let resumeOutcome = await resume.value
+            #expect(resumeOutcome.kind == .success)
+        }
+
+        #expect(followUpPOSTCount(in: transport) == 3)
+        #expect(store.pendingReflection(key) == nil)
+
+        let payloads = await payloadLog.all()
+        let followUpPayloads = try #require(payloads.last)
+        #expect(followUpPayloads.contains { $0.written == "青森" })
+        #expect(!followUpPayloads.contains { $0.written == "函館" })
+    }
+}
+
+private actor FollowUpFirstReplaceGate {
+    private var firstReplaceStarted = false
+    private var released = false
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func blockFirstReplace() async {
+        guard !firstReplaceStarted else {
+            return
+        }
+
+        firstReplaceStarted = true
+
+        guard !released else {
+            return
+        }
+
+        await withCheckedContinuation { continuation in
+            releaseWaiters.append(continuation)
+        }
+    }
+
+    func release() {
+        guard !released else {
+            return
+        }
+
+        released = true
+        let waiters = releaseWaiters
+        releaseWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
+}
+
+private actor FollowUpPayloadLog {
+    private var values: [[AmiVoiceDictionaryWordPayload]] = []
+
+    func append(_ payloads: [AmiVoiceDictionaryWordPayload]) {
+        values.append(payloads)
+    }
+
+    func all() -> [[AmiVoiceDictionaryWordPayload]] {
+        values
+    }
+}
+
+private enum FollowUpReplaceFailure: Error {
+    case failed
+}
+
+private func followUpPOSTCount(in transport: MockAmiVoiceDictionaryTransport) -> Int {
+    transport.calls.filter { $0.method == "POST" }.count
+}
+
+private func waitForFollowUpPOSTCount(
+    _ expectedCount: Int,
+    transport: MockAmiVoiceDictionaryTransport
+) async -> Bool {
+    for _ in 0..<5_000 {
+        if followUpPOSTCount(in: transport) >= expectedCount {
+            return true
+        }
+        try? await Task.sleep(nanoseconds: 1_000_000)
+    }
+    return followUpPOSTCount(in: transport) >= expectedCount
+}
