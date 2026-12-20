@@ -257,14 +257,15 @@ struct AVistaWindowObserver: NSViewRepresentable {
         }
 
         func windowShouldClose(_ sender: NSWindow) -> Bool {
-            lab.phase.allowsWindowClose {
+            guard !AVistaModal.isPresented else { return false }
+            return lab.phase.allowsWindowClose {
                 let alert = NSAlert()
                 alert.alertStyle = .warning
                 alert.messageText = "AVistaラボを停止して設定を閉じますか？"
                 alert.informativeText = "進行中の録画や認識を中断します。今回の結果は失われます。"
                 alert.addButton(withTitle: "キャンセル").keyEquivalent = "\u{1b}"
                 alert.addButton(withTitle: "停止して閉じる")
-                return presentAlert(alert) == .alertSecondButtonReturn
+                return AVistaModal.run { presentAlert(alert) } == .alertSecondButtonReturn
             }
         }
 

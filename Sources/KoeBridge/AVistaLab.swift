@@ -157,6 +157,21 @@ private final class AVistaRelockObserver: NSObject {
     }
 }
 
+/// AppKit's modal loop still delivers settings requests. The lab phase can
+/// change during that loop, so track the presentation itself, including nesting.
+@MainActor
+enum AVistaModal {
+    private(set) static var isPresented = false
+
+    @discardableResult
+    static func run(_ present: () -> NSApplication.ModalResponse) -> NSApplication.ModalResponse {
+        let previous = isPresented
+        isPresented = true
+        defer { isPresented = previous }
+        return present()
+    }
+}
+
 @MainActor
 final class AVistaLab: ObservableObject {
     @Published private(set) var state = AVistaSession()
@@ -298,7 +313,7 @@ final class AVistaLab: ObservableObject {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.resolvesAliases = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard AVistaModal.run({ panel.runModal() }) == .OK, let url = panel.url else { return }
         select(url, binary: binary)
     }
     func select(_ url: URL, binary: Bool) {
@@ -629,7 +644,7 @@ final class AVistaLab: ObservableObject {
         let alert = NSAlert()
         alert.messageText = text.title
         alert.informativeText = text.message
-        alert.runModal()
+        AVistaModal.run { alert.runModal() }
     }
     private func finishStop(_ reason: AVistaFault?, confirmed: Bool) {
         if confirmed, Self.activeLab === self { Self.activeLab = nil }

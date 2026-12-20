@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import SwiftUI
 import Foundation
 import AVFoundation
 import Darwin
@@ -448,6 +449,57 @@ struct AVistaLabTests {
         try #require(condition())
     }
 
+    /// Host the settings window's actual receiver, with observable history and focus.
+    @MainActor private final class DestinationProbe {
+        // Parallel test windows must not receive each other's destinations.
+        private let center = NotificationCenter()
+        private var navigation = SettingsNavigation()
+        private(set) var checkedModal = false
+
+        init(window: NSWindow) {
+            navigation.select(.avista)
+            let binding = Binding(get: { self.navigation }, set: { self.navigation = $0 })
+            window.contentView = NSHostingView(rootView: Color.clear.modifier(
+                SettingsDestinationRequests(navigation: binding, developerToolsUnlocked: true, center: center)))
+            window.orderFront(nil)
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+
+        private func requestVoice() {
+            let previous = SettingsDestination.pending
+            defer { SettingsDestination.pending = previous }
+            SettingsDestination.pending = "microphone-device"
+            center.post(name: .settingsDestinationRequested, object: "microphone-device")
+            #expect(SettingsDestination.pending == nil) // Prove the receiver actually ran.
+        }
+
+        func cancelAfterRequest(when ready: @escaping @MainActor () -> Bool = { true }) -> Timer {
+            // DispatchQueue.main may be suspended inside AppKit's nested loop.
+            let timer = Timer(timeInterval: 0.02, repeats: true) { timer in
+                MainActor.assumeIsolated {
+                    guard NSApp.modalWindow != nil, ready() else { return }
+                    timer.invalidate()
+                    let before = self.navigation
+                    self.requestVoice()
+                    #expect(self.navigation == before)
+                    #expect(self.navigation.selected == .avista)
+                    self.checkedModal = true
+                    NSApp.stopModal(withCode: .alertFirstButtonReturn)
+                }
+            }
+            RunLoop.main.add(timer, forMode: .modalPanel)
+            return timer
+        }
+
+        func verifyAfterDismissal() {
+            #expect(checkedModal)
+            #expect(navigation.selected == .avista)
+            requestVoice()
+            #expect(navigation.selected == .voice)
+            #expect(navigation.focusRequest?.id == "microphone-device")
+        }
+    }
+
     @MainActor @Test func windowCloseWhileCaptureHasStartedButRecordIsPending() async throws {
         for closeDuringStart in [false, true] {
             // Hold the return to the lab after the real serial queue has started the take.
@@ -482,6 +534,7 @@ struct AVistaLabTests {
                 let monitor = AVistaWindowObserver.Monitor(lab: lab) { alert in
                     #expect(alert.alertStyle == .warning)
                     warnings += 1
+                    if warnings == 2 && !closeDuringStart { return alert.runModal() }
                     return warnings == 1 ? .alertFirstButtonReturn : .alertSecondButtonReturn
                 }
                 monitor.attach(to: window)
@@ -506,14 +559,52 @@ struct AVistaLabTests {
                 if !closeDuringStart {
                     gate.continuation.finish()
                     try await waitUntil { lab.phase == .recording }
+                    let probe = DestinationProbe(window: window)
+                    let timer = probe.cancelAfterRequest()
+                    defer { timer.invalidate() }
+                    window.performClose(nil)
+                    probe.verifyAfterDismissal()
+                    #expect(lab.phase == .recording)
+                    #expect(controller.benchRecordingActive)
                 }
                 window.performClose(nil)
-                #expect(warnings == 2)
+                #expect(warnings == (closeDuringStart ? 2 : 3))
                 #expect(lab.phase == .stopping)
                 gate.continuation.finish()
                 try await waitForStop(lab)
                 #expect(!controller.benchRecordingActive)
             }
+        }
+    }
+
+    @MainActor @Test func unconfirmedStopBlocksDestinationsOnlyWhileAlertIsVisible() async throws {
+        try await withIsolatedLab { lab, _, root in
+            _ = NSApplication.shared
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let monitor = AVistaWindowObserver.Monitor(lab: lab)
+            monitor.attach(to: window)
+            let probe = DestinationProbe(window: window)
+            defer { withExtendedLifetime(monitor) { window.close() } }
+            lab.enable()
+            // A foreign file prevents the real sweep from confirming cleanup.
+            let dir = root.appendingPathComponent(AVistaFiles.prefix + UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: dir) }
+            try Data([1]).write(to: dir.appendingPathComponent("unexpected"))
+            let timer = probe.cancelAfterRequest {
+                guard case .failure = lab.phase else { return false }
+                #expect(window.delegate?.windowShouldClose?(window) == false)
+                return true
+            }
+            defer { timer.invalidate() }
+            lab.stop()
+            try await waitUntil { probe.checkedModal && !AVistaModal.isPresented }
+            #expect(lab.phase == .failure(.cleanup))
+            #expect(window.delegate?.windowShouldClose?(window) == true)
+            probe.verifyAfterDismissal()
         }
     }
 
