@@ -29,6 +29,7 @@ Sources/KoeBridge/AVistaFiles.swift
 Sources/KoeBridge/AVistaLab.swift
 Sources/KoeBridge/AVistaMeasurement.swift
 Sources/KoeBridge/AVistaProcess.swift
+Sources/KoeBridge/AVistaProcessTree.swift
 Sources/KoeBridge/AVistaWire.swift
 Sources/KoeBridge/BenchRecordingCoordinator.swift
 Sources/KoeBridge/ContextCapture.swift
@@ -373,6 +374,7 @@ Tests/KoeBridgeTapFixtures/FakeTapNode.m
 Tests/KoeBridgeTapFixtures/include/KoeBridgeTapFixtures.h
 Tests/KoeBridgeTestSupport/HistoryStressFixture.swift
 Tests/KoeBridgeTests/AVistaLabTests.swift
+Tests/KoeBridgeTests/AVistaProcessTreeTests.swift
 Tests/KoeBridgeTests/AmiVoiceWebSocketConnectionTests.swift
 Tests/KoeBridgeTests/BenchRecordingCoordinatorTests.swift
 Tests/KoeBridgeTests/Build73DeliveryTests.swift

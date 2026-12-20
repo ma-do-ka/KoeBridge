@@ -50,7 +50,9 @@ final class AVistaFiles {
     static func sweep(in base: URL = FileManager.default.temporaryDirectory,
                       liveness: @escaping (pid_t) -> Bool? = { pid in
                           if kill(pid, 0) == 0 { return true }
-                          return errno == ESRCH ? false : nil
+                          guard errno == ESRCH else { return nil }
+                          // The leader can exit before a reparented engine.
+                          return AVistaProcessTree.groupEmpty(pid) == true ? false : nil
                       }) throws {
         let parent = base.resolvingSymlinksInPath()
         do {
@@ -83,10 +85,10 @@ final class AVistaFiles {
         }
     }
     deinit { if lease >= 0 { close(lease) } }
-    private static func eraseMedia(in root: URL) throws {
+    private static func eraseMedia(in root: URL, keepPID: Bool = false) throws {
         guard owned(root, directory: true) else { throw AVistaFault.cleanup }
         var failed = false
-        for leaf in [AVistaSpec.videoName, "video.mov", "audio.wav", pidName] {
+        for leaf in [AVistaSpec.videoName, "video.mov", "audio.wav", pidName] where !keepPID || leaf != pidName {
             let file = root.appendingPathComponent(leaf)
             var st = stat()
             if lstat(file.path, &st) != 0 {
@@ -95,13 +97,24 @@ final class AVistaFiles {
                 failed = true
             }
         }
-        guard !failed, (try? FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty) == true
+        guard !failed, let remaining = try? FileManager.default.contentsOfDirectory(atPath: root.path),
+              remaining.isEmpty || (keepPID && remaining == [pidName] &&
+                  owned(root.appendingPathComponent(pidName), directory: false))
         else { throw AVistaFault.cleanup }
     }
-    func clear() throws { try Self.eraseMedia(in: dir) }
+    /// Only after the previous child has confirmed shutdown. A new hello
+    /// needs its own exclusive PID record, while both media files stay put.
+    func removeStoppedPID() throws {
+        let file = dir.appendingPathComponent(Self.pidName)
+        guard lease >= 0, Self.owned(dir, directory: true) else { throw AVistaFault.cleanup }
+        if Self.pidRecord(in: dir) == nil { return } // launch failed before PID registration
+        guard Self.owned(file, directory: false), unlink(file.path) == 0
+        else { throw AVistaFault.cleanup }
+    }
+    func clear() throws { try Self.eraseMedia(in: dir, keepPID: true) }
     func dispose() throws {
         guard lease >= 0 else { return }
-        try clear()
+        try Self.eraseMedia(in: dir)
         guard rmdir(dir.path) == 0 else { throw AVistaFault.cleanup }
         close(lease)
         lease = -1
