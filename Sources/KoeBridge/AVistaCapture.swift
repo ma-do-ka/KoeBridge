@@ -3,6 +3,88 @@ import AVFoundation
 import Foundation
 import CoreMedia
 
+struct AVistaCamera: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let isContinuity: Bool
+
+    static func devices() -> [AVCaptureDevice] {
+        AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.external, .builtInWideAngleCamera, .continuityCamera],
+            mediaType: .video, position: .unspecified
+        ).devices.filter(\.isConnected)
+    }
+
+    static func discover() -> [Self] {
+        devices().map {
+            // Without the device-type opt-in, a Continuity Camera can report as built-in.
+            Self(id: $0.uniqueID, name: $0.localizedName,
+                 isContinuity: $0.isContinuityCamera || $0.deviceType == .continuityCamera)
+        }
+    }
+}
+
+enum AVistaFrameRateMode: String {
+    case fixed = "fixed"
+    case unsupported = "measured_unsupported"
+    case automatic = "measured_auto"
+
+    static func decide(automatic: Bool, ranges: [(min: Double, max: Double)]) -> Self {
+        let target = Double(AVistaSpec.fps)
+        guard ranges.contains(where: { $0.min <= target && target <= $0.max }) else { return .unsupported }
+        return automatic ? .automatic : .fixed
+    }
+
+    private static func mode(for camera: AVCaptureDevice) -> Self {
+        decide(automatic: camera.isAutoVideoFrameRateEnabled,
+               ranges: camera.activeFormat.videoSupportedFrameRateRanges.map { ($0.minFrameRate, $0.maxFrameRate) })
+    }
+
+    static func configure(_ camera: AVCaptureDevice) throws -> Self {
+        let initial = mode(for: camera)
+        guard initial == .fixed else { return initial }
+        try camera.lockForConfiguration()
+        defer { camera.unlockForConfiguration() }
+        let locked = mode(for: camera)
+        guard locked == .fixed else { return locked }
+        let step = CMTime(value: 1, timescale: Int32(AVistaSpec.fps))
+        camera.activeVideoMinFrameDuration = step
+        camera.activeVideoMaxFrameDuration = step
+        return .fixed
+    }
+
+    var compression: [String: Any] {
+        var settings = [AVVideoAverageBitRateKey: 3_000_000]
+        // On an unsupported/automatic format the rate is unknown until we have actual PTS.
+        if self == .fixed { settings[AVVideoExpectedSourceFrameRateKey] = AVistaSpec.fps }
+        return settings
+    }
+
+    var diagnostic: String {
+        "avista target_fps=\(AVistaSpec.fps) frame_duration_fixed=\(self == .fixed) rate_mode=\(rawValue)"
+    }
+}
+
+extension AVistaCadence {
+    /// Preserve the median gap test and the sidecar's 12 ms ceiling. Also reject drift
+    /// past half a measured frame, even when that happens to be less than 12 ms.
+    func captureClip(pcmBytes: Int, audioOffset: Int, videoOffset: Int) throws -> AVistaClip {
+        let rate = try checkedFrameRate()
+        let halfFrame = 0.5 / rate
+        guard let first = timestamps.first, timestamps.enumerated().allSatisfy({ index, time in
+            abs((time - first) - Double(index) / rate) <= halfFrame + 1e-9
+        }) else { throw AVistaFault.cadence }
+        let durationMS = Double(pcmBytes) * 500 / Double(AVistaSpec.hz)
+        let clip = AVistaClip(duration: Int(durationMS.rounded()), audioOffset: audioOffset,
+                             videoOffset: videoOffset, fps: rate)
+        try clip.validate()
+        guard abs(Double(clip.duration) - 1000 * Double(timestamps.count) / rate) <= 120 + 1e-9
+        else { throw AVistaFault.sync }
+        try validateAudioOverlap(milliseconds: durationMS, offsetMS: videoOffset - audioOffset, rate: rate)
+        return clip
+    }
+}
+
 /// No derived data outside a single take. Session, delegates and teardown share one serial queue.
 final class AVistaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
@@ -11,7 +93,10 @@ final class AVistaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private let files: AVistaFiles
     private let fault: (AVistaFault) -> Void
     private let autoEnd: () -> Void
-    private var devices = [AVCaptureDevice]()
+    private let cameraID: String
+    private var camera: AVCaptureDevice?
+    // Written once on the capture queue, before record() resumes its caller.
+    private(set) var frameRateMode: AVistaFrameRateMode?
     private var observers = [NSObjectProtocol]()
     private var recording = false, closed = false, finishing = false
     private var captureError: AVistaFault?
@@ -22,8 +107,9 @@ final class AVistaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var cadence = AVistaCadence()
     private var writer: AVAssetWriter?, track: AVAssetWriterInput?
 
-    init(files: AVistaFiles, fault: @escaping (AVistaFault) -> Void, autoEnd: @escaping () -> Void) {
+    init(files: AVistaFiles, cameraID: String, fault: @escaping (AVistaFault) -> Void, autoEnd: @escaping () -> Void) {
         self.files = files
+        self.cameraID = cameraID
         self.fault = fault
         self.autoEnd = autoEnd
     }
@@ -32,23 +118,22 @@ final class AVistaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             [weak self] _ in self?.queue.async { [weak self] in self?.fail(.detached) }
         })
     }
-    private func device(_ kind: AVMediaType) throws -> AVCaptureDevice {
-        guard let device = AVCaptureDevice.default(for: kind), device.isConnected else {
-            throw kind == .video ? AVistaFault.noCamera : AVistaFault.noMic
-        }
+    private func attach(_ device: AVCaptureDevice) throws {
         let input = try AVCaptureDeviceInput(device: device)
         guard session.canAddInput(input) else { throw AVistaFault.capture }
         session.addInput(input)
-        devices.append(device)
         observe(AVCaptureDevice.wasDisconnectedNotification, device)
-        return device
     }
     func preview() async throws {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             queue.async { [self] in
                 do {
                     guard !closed else { throw AVistaFault.cancelled }
-                    _ = try device(.video)
+                    // Never open a different camera if the selected one disappeared during authorization.
+                    guard let selected = AVistaCamera.devices().first(where: { $0.uniqueID == self.cameraID })
+                    else { throw AVistaFault.noCamera }
+                    try attach(selected)
+                    camera = selected
                     if session.canSetSessionPreset(.hd1280x720) { session.sessionPreset = .hd1280x720 }
                     else if session.canSetSessionPreset(.vga640x480) { session.sessionPreset = .vga640x480 }
                     else { throw AVistaFault.noCamera }
@@ -68,7 +153,8 @@ final class AVistaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private func attachAudio() throws {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
-        _ = try device(.audio)
+        guard let mic = AVCaptureDevice.default(for: .audio), mic.isConnected else { throw AVistaFault.noMic }
+        try attach(mic)
         guard session.canAddOutput(audio) else { throw AVistaFault.noMic }
         audio.audioSettings = [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: AVistaSpec.hz,
@@ -86,23 +172,8 @@ final class AVistaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                     guard !closed, session.isRunning, !recording else { throw AVistaFault.detached }
                     try files.reserveSpace()
                     try attachAudio()
-                    guard let camera = devices.first, camera.isConnected else { throw AVistaFault.detached }
-                    let fps = Double(AVistaSpec.fps)
-                    if !camera.isAutoVideoFrameRateEnabled,
-                       camera.activeFormat.videoSupportedFrameRateRanges.contains(where: {
-                        $0.minFrameRate <= fps && fps <= $0.maxFrameRate
-                    }) {
-                        try camera.lockForConfiguration()
-                        let step = CMTime(value: 1, timescale: Int32(AVistaSpec.fps))
-                        if !camera.isAutoVideoFrameRateEnabled,
-                           camera.activeFormat.videoSupportedFrameRateRanges.contains(where: {
-                               $0.minFrameRate <= fps && fps <= $0.maxFrameRate
-                           }) {
-                            camera.activeVideoMinFrameDuration = step
-                            camera.activeVideoMaxFrameDuration = step
-                        }
-                        camera.unlockForConfiguration()
-                    }
+                    guard let camera, camera.isConnected else { throw AVistaFault.detached }
+                    frameRateMode = try AVistaFrameRateMode.configure(camera)
                     start = CMClockGetTime(CMClockGetHostTimeClock()).seconds
                     recording = true
                     let stop = DispatchWorkItem { [weak self] in self?.limitReached() }
@@ -162,7 +233,7 @@ final class AVistaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private func appendVideo(_ buffer: CMSampleBuffer, pts: CMTime, host: Double) throws {
         try cadence.append(pts.seconds)
         if writer == nil {
-            guard let pixel = CMSampleBufferGetImageBuffer(buffer) else { throw AVistaFault.capture }
+            guard let frameRateMode, let pixel = CMSampleBufferGetImageBuffer(buffer) else { throw AVistaFault.capture }
             let w = CVPixelBufferGetWidth(pixel), h = CVPixelBufferGetHeight(pixel)
             guard (1...AVistaSpec.captureWidth).contains(w), (1...AVistaSpec.captureHeight).contains(h) else {
                 throw AVistaFault.capture
@@ -171,8 +242,7 @@ final class AVistaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             let stream = AVAssetWriterInput(mediaType: .video, outputSettings: [
                 AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: AVistaSpec.width, AVVideoHeightKey: AVistaSpec.height,
                 AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
-                AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 3_000_000,
-                                                 AVVideoExpectedSourceFrameRateKey: AVistaSpec.fps]
+                AVVideoCompressionPropertiesKey: frameRateMode.compression
             ])
             stream.expectsMediaDataInRealTime = true
             writer = movie
@@ -218,16 +288,9 @@ final class AVistaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                     if let captureError { throw captureError }
                     guard !closed, !finishing, let writer, let track, writer.status == .writing,
                           let a = firstAudio, let v = firstVideo else { throw AVistaFault.capture }
-                    let rate = try cadence.checkedFrameRate()
-                    let durationMS = Double(pcm.count) * 500 / Double(AVistaSpec.hz)
-                    let clip = AVistaClip(duration: Int(durationMS.rounded()),
-                                         audioOffset: Int(((a - start) * 1000).rounded()),
-                                         videoOffset: Int(((v - start) * 1000).rounded()), fps: rate)
-                    try clip.validate()
-                    guard abs(Double(clip.duration) - 1000 * Double(cadence.timestamps.count) / rate) <= 120 + 1e-9
-                    else { throw AVistaFault.sync }
-                    try cadence.validateAudioOverlap(milliseconds: durationMS,
-                                                     offsetMS: clip.videoOffset - clip.audioOffset, rate: rate)
+                    let clip = try cadence.captureClip(pcmBytes: pcm.count,
+                                                       audioOffset: Int(((a - start) * 1000).rounded()),
+                                                       videoOffset: Int(((v - start) * 1000).rounded()))
                     try files.writeWAV(pcm)
                     pcm = Data()
                     track.markAsFinished()

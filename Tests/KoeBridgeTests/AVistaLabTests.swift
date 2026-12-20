@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import AVFoundation
 import Darwin
 import Testing
 import KoeBridgeCore
@@ -99,6 +100,120 @@ struct AVistaLabTests {
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
     }
+    @Test func cameraPreferenceSurvivesReorderingAndTemporaryDisconnects() {
+        let phone = AVistaCamera(id: "a", name: "Camera", isContinuity: true)
+        let usb = AVistaCamera(id: "b", name: "Camera", isContinuity: false)
+        let builtIn = AVistaCamera(id: "c", name: "Built-in", isContinuity: false)
+        var selection = AVistaCameraSelection()
+        #expect(selection.selected == nil)
+        selection.refresh([phone])
+        #expect(selection.selected == phone)
+        selection.refresh([phone, builtIn])
+        #expect(selection.selected == builtIn)
+        for devices in [[phone, usb, builtIn], [builtIn, usb, phone]] {
+            selection.refresh(devices)
+            #expect(selection.choices == [usb, builtIn, phone])
+            #expect(selection.selected == usb)
+        }
+        selection.select(phone.id)
+        selection.refresh([usb, phone])
+        #expect(selection.selected == phone)
+        selection.refresh([usb])
+        #expect(selection.selected == usb)
+        selection.refresh([])
+        #expect(selection.selected == nil)
+        selection.refresh([usb, phone])
+        #expect(selection.selected == phone)
+        selection.select(usb.id)
+        selection.select("stale")
+        #expect(selection.selected == usb)
+    }
+
+    @Test func missingSelectedCameraCannotStartAnotherDeviceOrRecordAMode() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = try AVistaFiles(base: root)
+        let capture = AVistaCapture(files: files, cameraID: UUID().uuidString,
+                                    fault: { _ in Issue.record("Unexpected device fault") },
+                                    autoEnd: { Issue.record("Unexpected recording") })
+        await #expect(throws: AVistaFault.noCamera) { try await capture.preview() }
+        #expect(!capture.session.isRunning && capture.session.inputs.isEmpty)
+        await #expect(throws: AVistaFault.detached) { try await capture.record() }
+        #expect(capture.frameRateMode == nil)
+        #expect(await capture.cancel())
+        try files.dispose()
+    }
+
+    @Test func onlyAnExplicitlySupportedFixedRateGetsAnEncoderHint() {
+        #expect(AVistaSpec.fps == 25)
+        let discrete = AVistaFrameRateMode.decide(automatic: false, ranges: [(24, 24), (30, 30)])
+        #expect(discrete == .unsupported)
+        #expect(AVistaFrameRateMode.decide(automatic: false, ranges: []) == .unsupported)
+        #expect(AVistaFrameRateMode.decide(automatic: false, ranges: [(24, 25)]) == .fixed)
+        let automatic = AVistaFrameRateMode.decide(automatic: true, ranges: [(15, 30)])
+        #expect(automatic == .automatic)
+        for mode in [discrete, automatic] {
+            #expect(mode.compression[AVVideoExpectedSourceFrameRateKey] == nil)
+            #expect(mode.compression[AVVideoAverageBitRateKey] as? Int == 3_000_000)
+        }
+        let exact = AVistaFrameRateMode.decide(automatic: false, ranges: [(25, 25)])
+        #expect(exact == .fixed)
+        #expect(exact.compression[AVVideoExpectedSourceFrameRateKey] as? Int == 25)
+    }
+
+    @MainActor @Test func skippedFrameDurationIsDiagnosedOnlyWithConsent() throws {
+        try isolated { root in
+            let log = root.appendingPathComponent("main")
+            let mirror = root.appendingPathComponent("mirror")
+            let writer = DiagnosticWriter(main: DiagnosticFileStore(fileURL: log),
+                                          microphone: DiagnosticFileStore(fileURL: mirror))
+            DiagnosticLog.record({ AVistaFrameRateMode.unsupported.diagnostic }, enabled: { true }, writer: writer)
+            DiagnosticLog.record({ AVistaFrameRateMode.automatic.diagnostic }, enabled: { false }, writer: writer)
+            writer.flush()
+            let contents = try String(contentsOf: log, encoding: .utf8)
+            #expect(contents.contains("avista target_fps=25 frame_duration_fixed=false rate_mode=measured_unsupported"))
+            #expect(!contents.contains("measured_auto"))
+            #expect(!FileManager.default.fileExists(atPath: mirror.path))
+        }
+    }
+
+    @Test func fullLengthUSBVideoKeepsMeasuredRateThroughTranscribeRequest() throws {
+        for rate in [25.0, 29.97, 30.0] {
+            var timing = AVistaCadence()
+            let count = Int((60 * rate).rounded())
+            for i in 0..<count { try timing.append(10 + Double(i) / rate) }
+            let take = try timing.captureClip(pcmBytes: 1_920_000, audioOffset: 0, videoOffset: 0)
+            #expect(abs(take.fps - rate) < 1e-6)
+            let request = try AVistaWire.request("transcribe", id: id, dir: dir, clip: take)
+            let obj = try #require(JSONSerialization.jsonObject(with: request) as? [String: Any])
+            let sent = try #require(obj["video_fps"] as? Double)
+            #expect(abs(sent - rate) < 1e-6)
+            #expect(obj.count == 15)
+        }
+    }
+
+    @Test func measuredGridAcceptsUSBJitterButRejectsDriftOrMissingFrames() throws {
+        func take(_ fps: Int, jitter: Double = 0, drop: Int? = nil) throws -> AVistaClip {
+            var timing = AVistaCadence()
+            for i in 0..<fps where i != drop {
+                // Two steps keep both adjacent gaps within the median band even at 60 fps.
+                let offset = i == 10 ? jitter : (i == 9 || i == 11 ? jitter / 2 : 0)
+                try timing.append(Double(i) / Double(fps) + offset)
+            }
+            return try timing.captureClip(pcmBytes: 32_000, audioOffset: 0, videoOffset: 0)
+        }
+        for rate in [25, 30] {
+            #expect(abs(try take(rate, jitter: 0.012).fps - Double(rate)) < 1e-6)
+            #expect(throws: AVistaFault.cadence) { _ = try take(rate, jitter: 0.01201) }
+        }
+        #expect(throws: AVistaFault.cadence) { _ = try take(30, drop: 15) }
+        #expect(abs(try take(60, jitter: 0.008).fps - 60) < 1e-6)
+        #expect(throws: AVistaFault.cadence) { _ = try take(60, jitter: 0.009) }
+        #expect(throws: AVistaFault.cadence) { _ = try AVistaCadence().captureClip(
+            pcmBytes: 32_000, audioOffset: 0, videoOffset: 0) }
+    }
+
     @Test func uniform25FPSAdmitted() throws {
         var timing = AVistaCadence()
         for i in 0..<125 { try timing.append(Double(i) / 25) }

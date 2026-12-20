@@ -23,6 +23,13 @@ struct SettingsAVistaPage: View {
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if lab.configurable { configuration }
                 if let h = lab.hello { connection(h) }
+                if lab.canSelectCamera { cameraPicker }
+                if let name = lab.activeCameraName {
+                    LabeledContent("使用中のカメラ") { Text(verbatim: name).privacySensitive() }
+                }
+                if let mode = lab.frameRateMode {
+                    frameRateStatus(mode).font(.caption).foregroundStyle(.secondary)
+                }
                 if let session = lab.session {
                     AVistaPreview(session: session)
                         .frame(maxWidth: .infinity).frame(height: 176)
@@ -92,6 +99,35 @@ struct SettingsAVistaPage: View {
                 if h.devices.cpu { Text("CPU").tag("cpu") }
                 if h.devices.mps { Text("MPS").tag("mps") }
             }.disabled(lab.phase != .ready && lab.phase != .preview && lab.phase != .result)
+        }
+    }
+    private var cameraPicker: some View {
+        HStack {
+            if let selected = lab.cameras.selected {
+                Picker("使用するカメラ", selection: Binding(get: { selected.id }, set: lab.selectCamera)) {
+                    ForEach(lab.cameras.choices) { camera in
+                        Text(verbatim: camera.name + (camera.isContinuity ? "（連携カメラ）" : "")).tag(camera.id)
+                    }
+                }
+                .privacySensitive()
+            } else {
+                Text("カメラが見つかりません。接続と許可を確認してください。")
+            }
+            Button("再検出") { lab.refreshCameras() }
+                .accessibilityLabel("カメラを再検出")
+        }
+        .onAppear { lab.refreshCameras() }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
+            .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification))
+            .receive(on: RunLoop.main)) { notification in
+                if (notification.object as? AVCaptureDevice)?.hasMediaType(.video) == true { lab.refreshCameras() }
+            }
+    }
+    private func frameRateStatus(_ mode: AVistaFrameRateMode) -> Text {
+        switch mode {
+        case .fixed: return Text("撮影間隔を \(AVistaSpec.fps) fps に固定しました。")
+        case .unsupported: return Text("現在の形式は \(AVistaSpec.fps) fps 非対応です。撮影間隔を固定せず、実測 fps を使います。")
+        case .automatic: return Text("カメラが撮影間隔を自動調整するため、実測 fps を使います。")
         }
     }
     @ViewBuilder private var controls: some View {
