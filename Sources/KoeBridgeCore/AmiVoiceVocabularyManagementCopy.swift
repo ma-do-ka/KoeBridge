@@ -127,6 +127,9 @@ public enum AmiVoiceVocabularyManagementCopy {
     public static func syncBarPending(_ count: Int) -> String {
         "オフラインのため未同期の変更が \(count) 件あります。接続が戻りしだい自動で再同期します。"
     }
+    public static func syncBarPendingNeutral(_ count: Int) -> String {
+        "未同期の変更が \(count) 件あります。"
+    }
     public static let syncBarResyncButton = "今すぐ再同期"
 
     // MARK: - 空状態（GD-469 01 §7 / verbatim）
