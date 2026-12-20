@@ -978,7 +978,7 @@ extension AmiVoiceVocabularyManagementTests {
         )
         #expect(insertedB)
 
-        let entryBID = try #require(store.loadEntries().first { zsh.written == "函館" }?.id)
+        let entryBID = try #require(store.loadEntries().first { $0.written == "函館" }?.id)
         let gate = FollowUpFirstReplaceGate()
         let payloadLog = FollowUpPayloadLog()
 
@@ -1040,8 +1040,8 @@ extension AmiVoiceVocabularyManagementTests {
 
         let payloads = await payloadLog.all()
         let recoveryPayloads = try #require(payloads.dropFirst().first)
-        #expect(recoveryPayloads.contains { zsh.written == "青森" })
-        #expect(!recoveryPayloads.contains { zsh.written == "函館" })
+        #expect(recoveryPayloads.contains { $0.written == "青森" })
+        #expect(!recoveryPayloads.contains { $0.written == "函館" })
 
         for _ in 0..<10 {
             await Task.yield()
