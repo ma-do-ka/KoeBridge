@@ -385,4 +385,32 @@ extension BenchRecordingTests {
             #expect(try fm.contentsOfDirectory(atPath: target.path).isEmpty)
         }
     }
+
+    @Test(arguments: [false, true], [false, true])
+    func ancestorLinkPreventsCreationAtBothDestinations(linkProgress: Bool, sameTarget: Bool) throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("BenchAlias-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        let target = root.appendingPathComponent("target", isDirectory: true)
+        let alias = root.appendingPathComponent("alias", isDirectory: true)
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: target.path)
+        try fm.createSymbolicLink(atPath: alias.path, withDestinationPath: target.path)
+
+        // In the alias case both spellings point at the same missing target/audio.
+        let direct = (sameTarget ? target : root).appendingPathComponent("audio", isDirectory: true)
+        let linked = alias.appendingPathComponent("audio", isDirectory: true)
+        let audio = linkProgress ? direct : linked
+        let json = (linkProgress ? linked : direct).appendingPathComponent("recording-progress.json")
+        var store = BenchRecordingProgressStore(audioDirectory: audio, progressFileURL: json)
+        let item = try #require(BenchRecordingItem.all.first)
+        #expect(throws: POSIXError.self) {
+            _ = try store.saveRecording(for: item, pcm16LE: Data(count: 3200))
+        }
+        #expect(store.entries.isEmpty)
+        #expect(try fm.contentsOfDirectory(atPath: target.path).isEmpty)
+        #expect(try fm.contentsOfDirectory(atPath: root.path).sorted() == ["alias", "target"])
+        #expect(try fm.destinationOfSymbolicLink(atPath: alias.path) == target.path)
+        #expect(try mode(target) == 0o755)
+    }
 }

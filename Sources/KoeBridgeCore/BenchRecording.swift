@@ -326,19 +326,21 @@ public struct BenchRecordingProgressStore: Equatable, Sendable {
                                        pcm16LE: Data,
                                        recordedAt: Date = Date()) throws -> ItemProgress {
         let wav = try PCM16WAV.encode(pcm16LE)
-        let dir = try Self.openDirectory(audioDirectory)
-        defer { _ = close(dir) }
-        // Pin both destinations before replacing anything. A shared parent must
-        // remain the same directory for both files even if its name moves.
         let state = progressFileURL.deletingLastPathComponent()
         guard state.isFileURL else { throw POSIXError(.EINVAL) }
-        let stateDir: Int32
-        if state.path.utf8.elementsEqual(audioDirectory.path.utf8) {
-            stateDir = dir
-        } else {
-            stateDir = try Self.openDirectory(state)
+        // Pin both existing prefixes before creating anything. One destination
+        // may reach the other through a symlink, even when their paths differ.
+        var audio = try Self.inspectDirectory(audioDirectory)
+        defer { _ = close(audio.fd) }
+        var progress: DirectoryPlan?
+        if !state.path.utf8.elementsEqual(audioDirectory.path.utf8) {
+            progress = try Self.inspectDirectory(state)
         }
-        defer { if stateDir != dir { _ = close(stateDir) } }
+        defer { if let progress { _ = close(progress.fd) } }
+        try audio.createMissingDirectories()
+        try progress?.createMissingDirectories()
+        let dir = audio.fd
+        let stateDir = progress?.fd ?? dir
         let name = item.fileName
 
         let duration = Double(pcm16LE.count) / Double(Self.pcmBytesPerSecond)
@@ -397,7 +399,28 @@ public struct BenchRecordingProgressStore: Equatable, Sendable {
         try Self.publish(data, as: name, in: dir)
     }
 
-    private static func openDirectory(_ url: URL) throws -> Int32 {
+    private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+
+    private struct DirectoryPlan {
+        var fd: Int32
+        var missing: ArraySlice<String>
+
+        mutating func createMissingDirectories() throws {
+            while let part = missing.popFirst() {
+                // The other destination may already have created a shared prefix.
+                let created = mkdirat(fd, part, mode_t(0o700)) == 0
+                guard created || errno == EEXIST else { throw ArchiveDirectory.failure() }
+                let child = openat(fd, part, directoryFlags)
+                guard child >= 0 else { throw ArchiveDirectory.failure() }
+                _ = close(fd)
+                fd = child
+                // Never chmod a directory reopened by name, even after mkdirat.
+                if created { try checkPrivateDirectory(fd) }
+            }
+        }
+    }
+
+    private static func inspectDirectory(_ url: URL) throws -> DirectoryPlan {
         let path = url.path
         guard url.isFileURL, path.hasPrefix("/"), !path.utf8.contains(0) else { throw POSIXError(.EINVAL) }
         // POSIX separators are bytes, even next to Unicode combining marks.
@@ -407,26 +430,19 @@ public struct BenchRecordingProgressStore: Equatable, Sendable {
         // Match ArchiveDirectory's fixed system temporary roots without following links.
         if parts.first == "var" || parts.first == "tmp" { parts.insert("private", at: 0) }
         #endif
-        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-        var fd = open("/", flags)
+        var fd = open("/", directoryFlags)
         guard fd >= 0 else { throw ArchiveDirectory.failure() }
         do {
-            for part in parts {
-                var child = openat(fd, part, flags)
-                var created = false
-                if child < 0, errno == ENOENT {
-                    created = mkdirat(fd, part, mode_t(0o700)) == 0
-                    guard created || errno == EEXIST else { throw ArchiveDirectory.failure() }
-                    child = openat(fd, part, flags)
-                }
+            var remaining = parts[...]
+            while let part = remaining.first {
+                let child = openat(fd, part, directoryFlags)
+                if child < 0, errno == ENOENT { break }
                 guard child >= 0 else { throw ArchiveDirectory.failure() }
                 _ = close(fd)
                 fd = child
-                // Never chmod a directory reopened by name, even after mkdirat.
-                // A restrictive umask or a replacement must not trigger a repair.
-                if created { try checkPrivateDirectory(fd) }
+                remaining = remaining.dropFirst()
             }
-            return fd
+            return DirectoryPlan(fd: fd, missing: remaining)
         } catch {
             _ = close(fd)
             throw error
