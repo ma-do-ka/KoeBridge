@@ -813,13 +813,16 @@ struct AVistaRetainedTakeTests {
     private let pcm = Data(repeating: 0, count: 32_000)
     private let movie = Data([0, 0, 0, 8, 102, 116, 121, 112])
 
-    private func waitFor(_ condition: () -> Bool) async throws {
-        let end = ContinuousClock.now.advanced(by: .seconds(8))
+    private func waitFor(sourceLocation: SourceLocation = #_sourceLocation,
+                         _ condition: () -> Bool) async throws {
+        // Parallel suites share MainActor. Bound the test wait separately from the wire deadlines.
+        let end = ContinuousClock.now.advanced(by: .seconds(30))
         while !condition(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
-        try #require(condition())
+        try #require(condition(), sourceLocation: sourceLocation)
     }
 
-    private func withPeer(measuring: Bool = true, _ body: (AVistaLab, URL, URL, URL) async throws -> Void) async throws {
+    private func withPeer(measuring: Bool = true, retryStarvedSetup: Bool = true,
+                          _ body: (AVistaLab, URL, URL, URL) async throws -> Void) async throws {
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
         let sidecar = root.appendingPathComponent("sidecar")
         let executable = sidecar.appendingPathComponent("avista_v1")
@@ -872,7 +875,26 @@ struct AVistaRetainedTakeTests {
         lab.measurementMode = measuring
         lab.connect()
         do {
-            try await waitFor { lab.phase == .ready }
+            var lastPoll = ContinuousClock.now
+            var longestGap = Duration.zero
+            try await waitFor {
+                let now = ContinuousClock.now
+                longestGap = max(longestGap, now - lastPoll)
+                lastPoll = now
+                if case .failure = lab.phase { return true }
+                return lab.phase == .ready
+            }
+            // A delayed MainActor can miss the entire hello window even with a reply in the pipe.
+            // Recreate only that fixture once, before any take. Never replay the test body.
+            if retryStarvedSetup, longestGap >= .milliseconds(AVistaSpec.helloMS), lab.phase == .failure(.timeout) {
+                let calls = try String(contentsOf: manifest.appendingPathExtension("calls"), encoding: .utf8)
+                try #require(calls == "H")
+                lab.stop()
+                try await waitFor { lab.phase == .off }
+                print("AVista test setup: MainActor poll gap \(longestGap), restarting peer once")
+                return try await withPeer(measuring: measuring, retryStarvedSetup: false, body)
+            }
+            try #require(lab.phase == .ready)
             let dirs = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
                 .filter { $0.lastPathComponent.hasPrefix(AVistaFiles.prefix) }
             let dir = try #require(dirs.first)
@@ -880,7 +902,7 @@ struct AVistaRetainedTakeTests {
             lab.stop()
             try await waitFor { lab.phase == .off }
             #expect(!fm.fileExists(atPath: dir.path))
-        } catch {
+        } catch where lab.phase != .off {
             lab.stop()
             try? await waitFor { lab.phase == .off }
             throw error
