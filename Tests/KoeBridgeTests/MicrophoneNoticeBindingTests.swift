@@ -1,6 +1,7 @@
 #if os(macOS)
 import AVFoundation
 import Foundation
+import SwiftUI
 import Testing
 @testable import KoeBridge
 import KoeBridgeCore
@@ -99,6 +100,27 @@ struct MicrophoneNoticeBindingTests {
         #expect(restarted)
         #expect(terminations == 1)
         #expect(failures == 0)
+    }
+}
+
+struct SettingsPermissionDisplayStateTests {
+    @Test func eachStateHasExpectedTextAndSymbol() {
+        let cases: [(state: SettingsPermissionDisplayState, text: String, symbol: String)] = [
+            (.granted, "許可済み", "checkmark.circle.fill"),
+            (.needsReview, "要確認", "exclamationmark.circle.fill"),
+            (.prerequisite, "先に設定", "arrow.turn.down.right"),
+            (.denied, "設定で変更", "xmark.circle.fill"),
+            (.restricted, "利用制限", "xmark.circle.fill"),
+        ]
+
+        for (state, text, symbol) in cases {
+            #expect(state.text == text, "State: \(state)")
+            #expect(state.symbol == symbol, "State: \(state)")
+        }
+    }
+
+    @Test func deniedAndRestrictedShareTint() {
+        #expect(SettingsPermissionDisplayState.denied.tint == SettingsPermissionDisplayState.restricted.tint)
     }
 }
 #endif
