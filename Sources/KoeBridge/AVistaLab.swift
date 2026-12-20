@@ -4,6 +4,28 @@ import AppKit
 import SwiftUI
 import KoeBridgeCore
 
+struct AVistaCameraSelection {
+    private(set) var choices: [AVistaCamera] = []
+    // Only explicit choices survive a refresh. A temporary fallback must not displace them.
+    private var preferredID: String?
+
+    var selected: AVistaCamera? {
+        choices.first { $0.id == preferredID } ?? choices.first
+    }
+
+    mutating func refresh(_ cameras: [AVistaCamera]) {
+        choices = cameras.sorted {
+            if $0.isContinuity != $1.isContinuity { return !$0.isContinuity }
+            return $0.id < $1.id
+        }
+    }
+
+    mutating func select(_ id: String) {
+        guard choices.contains(where: { $0.id == id }) else { return }
+        preferredID = id
+    }
+}
+
 struct AVistaCaptureEpoch {
     private(set) var active: UUID?
     mutating func begin() -> UUID { let id = UUID(); active = id; return id }
@@ -58,6 +80,8 @@ final class AVistaLab: ObservableObject {
     @Published private(set) var didRecognize = false
     @Published private(set) var result: AVistaResult?
     @Published private(set) var clip: AVistaClip?
+    @Published private(set) var cameras = AVistaCameraSelection()
+    @Published private(set) var frameRateMode: AVistaFrameRateMode?
     @Published private(set) var session: AVCaptureSession?
     @Published var device = "auto"
     @Published private(set) var sidecarIsDefault = false
@@ -120,6 +144,16 @@ final class AVistaLab: ObservableObject {
             sidecarIsDefault = true
         }
     }
+    var canSelectCamera: Bool { phase == .setup || phase == .ready || phase == .result }
+    var activeCameraName: String? { session == nil ? nil : cameras.selected?.name }
+    func refreshCameras() {
+        guard live, canSelectCamera else { return }
+        cameras.refresh(AVistaCamera.discover())
+    }
+    func selectCamera(_ id: String) {
+        guard live, canSelectCamera else { return }
+        cameras.select(id)
+    }
     func pick(binary: Bool) {
         guard live, configurable else { return }
         let panel = NSOpenPanel()
@@ -168,6 +202,7 @@ final class AVistaLab: ObservableObject {
     func preview(_ controller: VoiceController) {
         guard live, phase == .ready || phase == .result, let files else { return }
         guard controller.canStartBenchRecording, !controller.benchRecordingActive else { stop(.busy); return }
+        frameRateMode = nil
         result = nil
         clip = nil
         let token = state.enter(.authorizing)
@@ -176,8 +211,11 @@ final class AVistaLab: ObservableObject {
             do {
                 try await permission(.video)
                 guard state.current(token), live else { return }
+                // Discovery may have returned no devices before camera permission was granted.
+                if cameras.selected == nil { cameras.refresh(AVistaCamera.discover()) }
+                guard let selected = cameras.selected else { throw AVistaFault.noCamera }
                 let epoch = captureEpoch.begin()
-                let camera = AVistaCapture(files: files, fault: { [weak self] error in
+                let camera = AVistaCapture(files: files, cameraID: selected.id, fault: { [weak self] error in
                     Task { @MainActor in
                         guard let self, self.captureEpoch.allows(epoch) else { return }
                         self.stop(error)
@@ -212,6 +250,9 @@ final class AVistaLab: ObservableObject {
                 lease = controller
                 try await capture.record()
                 guard state.current(token), live else { return }
+                guard let mode = capture.frameRateMode else { throw AVistaFault.capture }
+                frameRateMode = mode
+                DiagnosticLog.record(mode.diagnostic)
                 set(.recording)
             } catch { fail(error, token: token) }
         }
@@ -274,6 +315,8 @@ final class AVistaLab: ObservableObject {
         set(.stopping)
         captureEpoch.invalidate()
         session = nil
+        frameRateMode = nil
+        cameras.refresh([])
         hello = nil
         result = nil
         didRecognize = false
