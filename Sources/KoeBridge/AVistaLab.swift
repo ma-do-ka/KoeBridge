@@ -69,6 +69,22 @@ final class AVistaLab: ObservableObject {
     private var capture: AVistaCapture?
     private weak var lease: VoiceController?
     static let shared = AVistaLab()
+    private let defaults: UserDefaults
+    private let sidecarRoot: URL?
+    private let temporaryDirectory: URL
+
+    init(defaults: UserDefaults = .standard, sidecarRoot: URL? = nil,
+         temporaryDirectory: URL = FileManager.default.temporaryDirectory) {
+        self.defaults = defaults
+        self.sidecarRoot = sidecarRoot
+        self.temporaryDirectory = temporaryDirectory
+    }
+
+    private enum AfterProbe {
+        case choose(AVistaHello.Devices)
+        case connectMPS
+    }
+    private var afterProbe: AfterProbe?
     private var isLeaving = false
     private var captureEpoch = AVistaCaptureEpoch()
     private var quitReply: ((Bool) -> Void)?
@@ -83,14 +99,14 @@ final class AVistaLab: ObservableObject {
         }
         return true
     }
-    private var live: Bool { DeveloperToolsUnlockStore.isUnlocked() && !isLeaving }
+    private var live: Bool { DeveloperToolsUnlockStore.isUnlocked(defaults: defaults) && !isLeaving }
     var phase: AVistaSession.Phase { state.phase }
     var configurable: Bool { phase == .setup && child == nil && files == nil }
     private func set(_ phase: AVistaSession.Phase) { _ = state.enter(phase) }
 
     func sweep() {
         guard phase == .off else { return }
-        do { try AVistaFiles.sweep() } catch { set(.failure(.cleanup)) }
+        do { try AVistaFiles.sweep(in: temporaryDirectory) } catch { set(.failure(.cleanup)) }
     }
     static var defaultSidecarRoot: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -116,7 +132,7 @@ final class AVistaLab: ObservableObject {
     func enable() {
         guard live, phase == .off else { return }
         set(.setup)
-        if executable == nil, let found = Self.discoverDefaultSidecar(in: Self.defaultSidecarRoot) {
+        if executable == nil, let found = Self.discoverDefaultSidecar(in: sidecarRoot ?? Self.defaultSidecarRoot) {
             executable = found.executable
             manifest = found.manifest
             sidecarIsDefault = true
@@ -149,7 +165,7 @@ final class AVistaLab: ObservableObject {
             guard state.current(token) else { return }
             guard live else { stop(.cancelled); return }
             do {
-                let space = try AVistaFiles()
+                let space = try AVistaFiles(base: temporaryDirectory)
                 files = space
                 let runner = AVistaProcess(root: space.dir, device: requested)
                 child = runner
@@ -157,11 +173,17 @@ final class AVistaLab: ObservableObject {
                 let h = try await runner.start(executable: executable, manifest: manifest)
                 guard state.current(token) else { return }
                 if checkDevicesOnly {
-                    stop(afterProbe: h.devices)
+                    stop(afterProbe: .choose(h.devices))
                     return
                 }
-                // Availability can change between the probe and the actual launch.
-                guard h.devices.choices.contains(requested) else { throw AVistaFault.remote("device_unavailable") }
+                // The engine maps auto to CPU. An MPS-only hello needs a fresh process
+                // because the fallback environment is fixed at launch.
+                if requested == "auto", !h.devices.cpu, h.devices.mps {
+                    stop(afterProbe: .connectMPS)
+                    return
+                }
+                // Revalidate explicit selections, including the MPS relaunch.
+                guard h.devices.accepts(requested) else { throw AVistaFault.remote("device_unavailable") }
                 hello = h
                 set(.ready)
             } catch { fail(error, token: token) }
@@ -286,10 +308,11 @@ final class AVistaLab: ObservableObject {
     func stop(_ reason: AVistaFault? = nil) {
         stop(reason, afterProbe: nil)
     }
-    private func stop(_ reason: AVistaFault? = nil, afterProbe devices: AVistaHello.Devices?) {
-        // A second stop (window close, relock, quit) cancels a pending return to setup.
-        checkedDevices = devices
+    private func stop(_ reason: AVistaFault? = nil, afterProbe action: AfterProbe?) {
+        // A second stop (window close, relock, quit) cancels setup or relaunch.
+        afterProbe = action
         guard phase != .stopping else { return }
+        checkedDevices = nil
         set(.stopping)
         captureEpoch.invalidate()
         session = nil
@@ -309,7 +332,7 @@ final class AVistaLab: ObservableObject {
             do {
                 try files?.dispose()
                 files = nil
-                try AVistaFiles.sweep()
+                try AVistaFiles.sweep(in: temporaryDirectory)
             } catch { finishStop(.cleanup, confirmed: false); return }
             finishStop(reason, confirmed: true)
         }
@@ -331,11 +354,20 @@ final class AVistaLab: ObservableObject {
         if let reason { set(.failure(reason)) } else { set(.off) }
         let reply = quitReply
         quitReply = nil
-        if confirmed, phase == .off, reply == nil, let first = checkedDevices?.choices.first, live {
-            selectedDevice = first
-            set(.setup)
+        let action = afterProbe
+        afterProbe = nil
+        if confirmed, phase == .off, reply == nil, let action, live {
+            switch action {
+            case .choose(let devices):
+                checkedDevices = devices
+                selectedDevice = devices.choices.first ?? "auto"
+                set(.setup)
+            case .connectMPS:
+                selectedDevice = "mps"
+                set(.setup)
+                connect()
+            }
         } else {
-            checkedDevices = nil
             executable = nil
             manifest = nil
             sidecarIsDefault = false

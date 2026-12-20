@@ -304,6 +304,73 @@ struct AVistaLabTests {
             try files.dispose()
         }
     }
+    @MainActor @Test func automaticConnectionRelaunchesForMPSOnlyAndRespectsExplicitDevices() async throws {
+        let fm = FileManager.default
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        DeveloperToolsUnlockStore.setUnlocked(true, defaults: defaults)
+        let root = fm.temporaryDirectory.appendingPathComponent(suite)
+        let sidecar = root.appendingPathComponent("sidecar")
+        try fm.createDirectory(at: sidecar, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let executable = sidecar.appendingPathComponent("avista_v1")
+        let manifest = sidecar.appendingPathComponent("MODEL_MANIFEST.json")
+        let observed = manifest.appendingPathExtension("observed")
+        // Report the launch opt-in in the version so a stale first hello cannot pass.
+        let script = #"""
+        #!/bin/sh
+        IFS= read -r line
+        id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"request_id" *: *"([^"]+)".*/\1/')
+        read -r cpu mps < "$7"
+        printf '%s\n' "${AVISTA_MPS_FALLBACK-unset}" >> "$7.observed"
+        printf '{"protocol":1,"request_id":"%s","type":"result","sidecar_version":"1.0.%s","model_id":"\#(AVistaSpec.model)","model_revision":"\#(AVistaSpec.revision)","model_sha256":"\#(AVistaSpec.weights)","offline":true,"max_duration_ms":60000,"devices":{"cpu":%s,"mps":%s}}\n' "$id" "${AVISTA_MPS_FALLBACK-0}" "$cpu" "$mps"
+        IFS= read -r shutdown
+        """#
+        try Data(script.utf8).write(to: executable)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let lab = AVistaLab(defaults: defaults, sidecarRoot: root, temporaryDirectory: root)
+        func waitForConnectionOrStop() async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+            while lab.phase == .connecting || lab.phase == .stopping {
+                guard ContinuousClock.now < deadline else { throw AVistaFault.timeout }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        for (devices, expected) in [("false true", "mps"), ("true false", "auto"), ("true true", "auto")] {
+            try Data("\(devices)\n".utf8).write(to: manifest)
+            lab.enable()
+            #expect(lab.checkedDevices == nil)
+            lab.connect()
+            try await waitForConnectionOrStop()
+            #expect(lab.phase == .ready)
+            #expect(lab.device == expected)
+            #expect(lab.hello?.sidecar_version == (expected == "mps" ? "1.0.1" : "1.0.0"))
+            lab.stop()
+            try await waitForConnectionOrStop()
+            #expect(lab.phase == .off)
+            let launches = try String(contentsOf: observed, encoding: .utf8)
+            #expect(launches == (expected == "mps" ? "unset\n1\n" : "unset\n"))
+            try fm.removeItem(at: observed)
+        }
+        // An explicit selection cannot switch to the other device if availability changes.
+        for (choice, remaining) in [("cpu", "false true"), ("mps", "true false")] {
+            try Data("true true\n".utf8).write(to: manifest)
+            lab.enable()
+            lab.connect(checkDevicesOnly: true)
+            try await waitForConnectionOrStop()
+            #expect(lab.phase == .setup)
+            lab.selectDevice(choice)
+            #expect(lab.device == choice)
+            try Data("\(remaining)\n".utf8).write(to: manifest)
+            lab.connect()
+            try await waitForConnectionOrStop()
+            #expect(lab.phase == .failure(.remote("device_unavailable")))
+            #expect(lab.hello == nil)
+            lab.stop()
+            try await waitForConnectionOrStop()
+        }
+    }
     @Test func helloAcceptsExtraField() throws {
         let h = try hello(["future": 1])
         #expect(h.offline && h.devices.cpu && !h.devices.mps)
