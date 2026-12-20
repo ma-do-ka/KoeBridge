@@ -149,7 +149,8 @@ struct AVistaLabTests {
         let root = fm.temporaryDirectory.appendingPathComponent("private-\(UUID().uuidString)")
         let sidecar = root.appendingPathComponent("sidecar")
         try fm.createDirectory(at: sidecar, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: root) }
+        var canRemoveRoot = true
+        defer { if canRemoveRoot { try? fm.removeItem(at: root) } }
         let executable = sidecar.appendingPathComponent("avista_v1")
         let manifest = sidecar.appendingPathComponent("MODEL_MANIFEST.json")
         try Data().write(to: manifest)
@@ -164,9 +165,26 @@ struct AVistaLabTests {
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
         }
         func waitFor(_ condition: () -> Bool) async throws {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(6))
-            while !condition() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-            try #require(condition())
+            // Allow for main-actor scheduling and teardown after the 5 s hello deadline.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+            do {
+                while !condition() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+                try #require(condition())
+            } catch {
+                // Removing the fixture during stop makes sweep fail and opens a modal alert.
+                // Give cleanup its own cancellation-independent wait, then rethrow the test failure.
+                lab.stop()
+                canRemoveRoot = await Task { @MainActor in
+                    let limit = ContinuousClock.now.advanced(by: .seconds(20))
+                    while lab.phase == .stopping && ContinuousClock.now < limit {
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
+                    return lab.phase != .stopping
+                }.value
+                writer.flush()
+                #expect(canRemoveRoot)
+                throw error
+            }
         }
 
         try install(#"""
