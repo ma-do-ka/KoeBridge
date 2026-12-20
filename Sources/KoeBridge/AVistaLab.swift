@@ -37,6 +37,7 @@ struct AVistaSession {
     enum Phase: Equatable {
         case off, setup, connecting, ready, authorizing, preview, recording, finishing, recognizing
         case result, stopping, failure(AVistaFault)
+        case retained(AVistaFault)
         var label: String {
             switch self {
             case .off: return "オフ"
@@ -48,6 +49,12 @@ struct AVistaSession {
             case .recording: return "録画中・最長60秒"
             case .finishing: return "収録を終了中"
             case .recognizing: return "このMacで認識中"
+            case let .retained(error):
+                if error == .timeout { return "認識が制限時間を超えました。保持した録画で再認識できます。" }
+                if error == .teardown || error == .cleanup {
+                    return "停止または削除を確認できません。録画を保持しています。ラボの停止を再試行してください。"
+                }
+                return "認識できませんでした（\(error.recognitionCode)）。録画を保持しています。"
             case .result: return "認識結果・一時ファイル削除済み"
             case .stopping: return "停止・一時ファイル削除中"
             case let .failure(error): return error.message
@@ -95,20 +102,35 @@ final class AVistaLab: ObservableObject {
     @Published private(set) var checkedDevices: AVistaHello.Devices?
     @Published private(set) var sidecarIsDefault = false
     @Published var measurementMode = false
+    @Published private(set) var measurementFailed = false
+    private var pendingMeasurement: AVistaTakeMetadata?
+    private var closingChild: Task<Void, Error>?
     private var child: AVistaProcess?
     private var files: AVistaFiles?
     private var capture: AVistaCapture?
     private weak var lease: VoiceController?
-    static let shared = AVistaLab()
-    private let defaults: UserDefaults
-    private let sidecarRoot: URL?
+    static let shared = AVistaLab(sidecarRoot: defaultSidecarRoot, temporaryDirectory: FileManager.default.temporaryDirectory,
+                                  unlocked: { DeveloperToolsUnlockStore.isUnlocked() },
+                                  measurementFolder: AVistaMeasurement.folder)
+    private let sidecarRoot: URL
     private let temporaryDirectory: URL
+    private let unlocked: () -> Bool
+    private let measurementFolder: () throws -> URL
 
-    init(defaults: UserDefaults = .standard, sidecarRoot: URL? = nil,
-         temporaryDirectory: URL = FileManager.default.temporaryDirectory) {
-        self.defaults = defaults
+    init(sidecarRoot: URL, temporaryDirectory: URL, unlocked: @escaping () -> Bool,
+         measurementFolder: @escaping () throws -> URL) {
         self.sidecarRoot = sidecarRoot
         self.temporaryDirectory = temporaryDirectory
+        self.unlocked = unlocked
+        self.measurementFolder = measurementFolder
+    }
+
+    convenience init(defaults: UserDefaults = .standard, sidecarRoot: URL? = nil,
+                     temporaryDirectory: URL = FileManager.default.temporaryDirectory) {
+        self.init(sidecarRoot: sidecarRoot ?? Self.defaultSidecarRoot,
+                  temporaryDirectory: temporaryDirectory,
+                  unlocked: { DeveloperToolsUnlockStore.isUnlocked(defaults: defaults) },
+                  measurementFolder: AVistaMeasurement.folder)
     }
 
     private enum AfterProbe {
@@ -130,7 +152,7 @@ final class AVistaLab: ObservableObject {
         }
         return true
     }
-    private var live: Bool { DeveloperToolsUnlockStore.isUnlocked(defaults: defaults) && !isLeaving }
+    private var live: Bool { unlocked() && !isLeaving }
     var phase: AVistaSession.Phase { state.phase }
     var configurable: Bool { phase == .setup && child == nil && files == nil }
     private func set(_ phase: AVistaSession.Phase) { _ = state.enter(phase) }
@@ -163,7 +185,7 @@ final class AVistaLab: ObservableObject {
     func enable() {
         guard live, phase == .off else { return }
         set(.setup)
-        if executable == nil, let found = Self.discoverDefaultSidecar(in: sidecarRoot ?? Self.defaultSidecarRoot) {
+        if executable == nil, let found = Self.discoverDefaultSidecar(in: sidecarRoot) {
             executable = found.executable
             manifest = found.manifest
             sidecarIsDefault = true
@@ -208,9 +230,7 @@ final class AVistaLab: ObservableObject {
             do {
                 let space = try AVistaFiles(base: temporaryDirectory)
                 files = space
-                let runner = AVistaProcess(root: space.dir, device: requested)
-                child = runner
-                runner.onExit = { [weak self] in self?.stop(.processDied) }
+                let runner = newChild(in: space)
                 let h = try await runner.start(executable: executable, manifest: manifest)
                 guard state.current(token) else { return }
                 if checkDevicesOnly {
@@ -230,6 +250,21 @@ final class AVistaLab: ObservableObject {
             } catch { fail(error, token: token) }
         }
     }
+    private func newChild(in files: AVistaFiles) -> AVistaProcess {
+        let runner = AVistaProcess(root: files.dir)
+        child = runner
+        runner.onExit = { [weak self, weak runner] in
+            guard let self, let runner, self.child === runner else { return }
+            // A timeout reply can be immediately followed by exit 124.
+            // The recognition task owns this transition, including the retained take.
+            switch self.phase {
+            case .recognizing, .retained, .stopping: return
+            default: self.stop(.processDied)
+            }
+        }
+        return runner
+    }
+
     private func permission(_ kind: AVMediaType) async throws {
         let camera = kind == .video
         let key = camera ? "NSCameraUsageDescription" : "NSMicrophoneUsageDescription"
@@ -248,6 +283,7 @@ final class AVistaLab: ObservableObject {
         frameRateMode = nil
         result = nil
         clip = nil
+        measurementFailed = false
         let token = state.enter(.authorizing)
         Task {
             guard state.current(token), live else { return }
@@ -305,36 +341,134 @@ final class AVistaLab: ObservableObject {
         lease = nil
     }
     func finish() {
-        guard phase == .recording, let capture, let child, let hello, let files else { return }
+        guard phase == .recording, let capture else { return }
+        finishTake { _ in try await capture.finish() }
+    }
+
+    // The capture boundary supplies a finalized WAV / MP4 pair in the leased directory.
+    func finishTake(_ finalize: @escaping (AVistaFiles) async throws -> AVistaClip) {
+        guard live, let files, child != nil, hello != nil, phase == .recording || phase == .ready else { return }
         session = nil
         let token = state.enter(.finishing)
         Task {
-            guard state.current(token), live else { return }
+            guard currentTake(token) else { return }
             do {
-                let info = try await capture.finish()
-                guard state.current(token), live else { return }
+                let info = try await finalize(files)
+                guard currentTake(token) else { return }
                 captureEpoch.invalidate()
-                self.capture = nil
+                capture = nil
                 releaseLease()
                 clip = info
-                let pending = state.enter(.recognizing)
-                do {
-                    let answer = try await child.transcribe(info, hello: hello, device: device)
-                    if measurementMode {
-                        try AVistaMeasurement.export(audio: files.audio,
-                                                      metadata: .make(takeID: UUID(), clip: info, result: answer,
-                                                                      exportedAt: ISO8601DateFormatter().string(from: Date())),
-                                                      folder: try AVistaMeasurement.folder())
-                    }
-                    guard state.current(pending), live else { return }
-                    try files.clear()
-                    result = answer
-                    didRecognize = true
-                    set(.result)
-                } catch { fail(error, token: pending) }
+                recognize(info, in: files, firstAttempt: true)
             } catch { fail(error, token: token) }
         }
     }
+
+    private func currentTake(_ token: UUID) -> Bool {
+        guard state.current(token) else { return false }
+        guard live, !Task.isCancelled else { stop(.cancelled); return false }
+        return true
+    }
+
+    func retryRecognition() {
+        guard live, case .retained = phase, let clip, let files else { return }
+        recognize(clip, in: files, firstAttempt: false)
+    }
+
+    func discardTake() {
+        guard case .retained = phase, let files else { return }
+        guard live, child?.isRunning == true, hello != nil else { stop(); return }
+        do { try files.clear() } catch { stop(.cleanup); return }
+        clip = nil
+        pendingMeasurement = nil
+        measurementFailed = false
+        set(.ready)
+    }
+
+    private func recognize(_ info: AVistaClip, in files: AVistaFiles, firstAttempt: Bool) {
+        let token = state.enter(.recognizing)
+        Task {
+            guard currentTake(token) else { return }
+            let outcome: Result<AVistaResult, AVistaFault>
+            do {
+                try files.validate()
+                if child?.isRunning != true || hello == nil {
+                    // A dead peer or an incomplete exchange cannot serve another request.
+                    // Keep the lease and the same paths through a fresh handshake.
+                    try await closeChild()
+                    guard currentTake(token) else { return }
+                    try files.removeStoppedPID()
+                    guard let executable, let manifest else { throw AVistaFault.badFile }
+                    let runner = newChild(in: files)
+                    let h = try await runner.start(executable: executable, manifest: manifest)
+                    guard currentTake(token) else { return }
+                    hello = h
+                }
+                guard let child, let hello else { throw AVistaFault.processDied }
+                outcome = .success(try await child.transcribe(info, hello: hello, device: device))
+            } catch {
+                outcome = .failure(error as? AVistaFault ?? .malformed)
+            }
+            guard currentTake(token) else { return }
+            measure(outcome, clip: info, files: files, firstAttempt: firstAttempt)
+            switch outcome {
+            case .success(let answer):
+                do { try files.clear() } catch { stop(.cleanup); return }
+                pendingMeasurement = nil
+                result = answer
+                didRecognize = true
+                set(.result)
+            case .failure(let fault):
+                // Only a complete error response leaves a reusable protocol stream.
+                if case .remote = fault, child?.isRunning == true, hello != nil {
+                    set(.retained(fault))
+                    return
+                }
+                do { try await closeChild() }
+                catch {
+                    guard currentTake(token) else { return }
+                    set(.retained(error as? AVistaFault ?? .teardown))
+                    return
+                }
+                guard currentTake(token) else { return }
+                set(.retained(fault))
+            }
+        }
+    }
+
+    // One measurement per recording. Retrying must neither inflate the denominator
+    // nor turn a first-pass failure into a measured success.
+    private func measure(_ outcome: Result<AVistaResult, AVistaFault>, clip: AVistaClip,
+                         files: AVistaFiles, firstAttempt: Bool) {
+        guard measurementMode else { return }
+        if firstAttempt {
+            let timestamp = Date().ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true))
+            pendingMeasurement = .make(takeID: UUID(), clip: clip, outcome: outcome, exportedAt: timestamp)
+        }
+        guard let pendingMeasurement else { return }
+        do {
+            try files.validate()
+            try AVistaMeasurement.export(audio: files.audio, metadata: pendingMeasurement, folder: try measurementFolder())
+            self.pendingMeasurement = nil
+            measurementFailed = false
+        } catch {
+            measurementFailed = true
+        }
+    }
+
+    // Window close / quit may arrive while a failed exchange is being retired.
+    // Join that exact stop before permitting either deletion or a new PID.
+    private func closeChild() async throws {
+        guard let child else { return }
+        hello = nil
+        let task = closingChild ?? Task { try await child.stop() }
+        closingChild = task
+        let result = await task.result
+        if self.child === child { closingChild = nil }
+        try result.get()
+        if self.child === child { self.child = nil }
+    }
+
     private func fail(_ error: Error, token: UUID) {
         guard state.current(token) else { return }
         stop(error as? AVistaFault ?? .capture)
@@ -363,6 +497,8 @@ final class AVistaLab: ObservableObject {
         checkedDevices = nil
         set(.stopping)
         captureEpoch.invalidate()
+        pendingMeasurement = nil
+        measurementFailed = false
         session = nil
         frameRateMode = nil
         cameras.refresh([])
@@ -377,7 +513,7 @@ final class AVistaLab: ObservableObject {
                 self.capture = nil
             }
             releaseLease()
-            do { try await child?.stop(); child = nil }
+            do { try await closeChild() }
             catch { finishStop(error as? AVistaFault ?? .processDied, confirmed: false); return }
             do {
                 try files?.dispose()

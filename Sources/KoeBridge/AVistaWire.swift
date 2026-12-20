@@ -99,6 +99,13 @@ struct AVistaCadence {
 
 struct AVistaClip {
     let duration: Int, audioOffset: Int, videoOffset: Int, fps: Double
+    // Protocol 1 rejects anything above 120 s. Reserve 60 s for cold load
+    // (observed up to 30.4 s), then one millisecond per millisecond of media.
+    var deadlineMS: Int {
+        let base = 60_000
+        return base + min(max(0, duration), AVistaSpec.deadlineMS - base)
+    }
+
     func validate() throws {
         guard (1...AVistaSpec.maxMS).contains(duration), fps.isFinite, fps >= 1, fps <= 60,
               (0...AVistaSpec.maxMS).contains(audioOffset), (0...AVistaSpec.maxMS).contains(videoOffset),
@@ -198,7 +205,7 @@ enum AVistaWire {
             body["device"] = device
             body["num_beams"] = 5
             body["max_new_tokens"] = 256
-            body["deadline_ms"] = AVistaSpec.deadlineMS
+            body["deadline_ms"] = clip.deadlineMS
         } else if !["hello", "shutdown"].contains(kind) || clip != nil {
             throw AVistaFault.malformed
         }
