@@ -86,6 +86,64 @@ struct GeminiFinalizationTests {
             hasPendingInterim: true, lastTranscriptionAt: end.advanced(by: .seconds(1))))
     }
 
+    @Test(arguments: [
+        #"{"finished":true}"#,
+        #"{"text":"","finished":true}"#,
+        #"{"text":" \t\n　","finished":true}"#
+    ], [false, true])
+    func emptyFinalKeepsInterimRecoverableAndBlocksAutoPasteUntilValidFinal(
+        _ emptyFinal: String, _ hasPriorFinal: Bool
+    ) throws {
+        var assembler = TranscriptAssembler(budget: .dictation)
+        assembler.beginActivity()
+        var lastFinalAt: ContinuousClock.Instant?
+        var lastTranscriptionAt: ContinuousClock.Instant?
+
+        func receive(_ frame: GeminiServerFrame, at time: ContinuousClock.Instant) {
+            for event in frame.events {
+                let previousCount = assembler.finalCount
+                assembler.apply(event, segmentIdentity: frame.finalSegmentIdentity)
+                if assembler.finalCount > previousCount { lastFinalAt = time }
+                lastTranscriptionAt = time
+            }
+        }
+
+        // Acknowledgement and quiet time are sufficient even for a pre-stop final.
+        func canFinish() -> Bool {
+            FinalizationPolicy.canFinish(endedAt: end, lastFinalAt: lastFinalAt,
+                endAcknowledgedAt: end.advanced(by: .milliseconds(200)), now: end.advanced(by: .seconds(2)),
+                hasPendingInterim: !assembler.interim.isEmpty, lastTranscriptionAt: lastTranscriptionAt)
+        }
+
+        let prefix = hasPriorFinal ? "前半です。" : ""
+        if hasPriorFinal {
+            let prior = try GeminiWire.decode(#"{"serverContent":{"inputTranscription":{"text":"前半です。","finished":true}}}"#)
+            receive(prior, at: end.advanced(by: .milliseconds(-100)))
+            #expect(canFinish())
+        }
+        let interim = try GeminiWire.decode(#"{"serverContent":{"interimInputTranscription":{"text":"後半の重要な内容です"}}}"#)
+        receive(interim, at: end)
+        #expect(assembler.interim == "後半の重要な内容です")
+
+        let empty = try GeminiWire.decode(#"{"serverContent":{"inputTranscription":\#(emptyFinal)}}"#)
+        #expect(empty.transcriptionFinished)
+        receive(empty, at: end.advanced(by: .milliseconds(100)))
+
+        #expect(assembler.finalCount == (hasPriorFinal ? 1 : 0))
+        #expect(assembler.committedText == prefix)
+        #expect(assembler.interim == "後半の重要な内容です")
+        #expect(assembler.recoveryText == prefix + "後半の重要な内容です")
+        #expect(!canFinish())
+
+        let valid = try GeminiWire.decode(#"{"serverContent":{"inputTranscription":{"text":"後半の重要な内容です。","finished":true}}}"#)
+        receive(valid, at: end.advanced(by: .milliseconds(300)))
+        #expect(assembler.interim.isEmpty)
+        #expect(assembler.finalCount == (hasPriorFinal ? 2 : 1))
+        #expect(assembler.committedText == prefix + "後半の重要な内容です。")
+        #expect(assembler.recoveryText == assembler.committedText)
+        #expect(canFinish())
+    }
+
     @Test func anyPreStopFinalNeedsAnAcknowledgement() {
         for age in [0.001, 0.25, 1.0, 2.0, 45.0] {
             #expect(!FinalizationPolicy.canFinish(endedAt: end,
