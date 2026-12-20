@@ -16,9 +16,13 @@ struct AVistaProcessTree {
     }
 
     let root: Identity
+    private let observedGroup: pid_t
     private(set) var descendants: Set<Identity> = []
 
-    init(root: Identity) { self.root = root }
+    init(root: Row) {
+        self.root = root.id
+        observedGroup = root.group
+    }
 
     /// Discover while the parent still exists. Keep previously verified children as
     /// independent roots across reparenting. A read failure is not proof of death.
@@ -45,8 +49,10 @@ struct AVistaProcessTree {
         }
     }
 
-    func settled(directRunning: Bool, groupEmpty: Bool?) -> Bool {
-        !directRunning && descendants.isEmpty && groupEmpty == true
+    func settled(directRunning: Bool, groupEmpty: (pid_t) -> Bool? = Self.groupEmpty) -> Bool {
+        // A rejected non-leader may already have unseen orphans. Only its
+        // observed group can veto cleanup, never a group inferred from its PID.
+        !directRunning && descendants.isEmpty && groupEmpty(observedGroup) == true
     }
 
     static func read(_ pid: pid_t) throws -> Row? {
@@ -77,11 +83,11 @@ struct AVistaProcessTree {
 
     /// An orphan born between snapshots can still veto cleanup. The group is
     /// checked for emptiness only, never signalled, even if its ID is recycled.
-    static func groupEmpty(_ leader: pid_t) -> Bool? {
-        guard leader > 1 else { return nil }
+    static func groupEmpty(_ group: pid_t) -> Bool? {
+        guard group > 1 else { return nil }
         var member: pid_t = 0
         errno = 0
-        let count = proc_listpgrppids(leader, &member, Int32(MemoryLayout<pid_t>.stride))
+        let count = proc_listpgrppids(group, &member, Int32(MemoryLayout<pid_t>.stride))
         guard count >= 0, count != 0 || errno == 0 else { return nil }
         return count == 0
     }

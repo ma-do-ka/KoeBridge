@@ -12,7 +12,7 @@ struct AVistaProcessTreeTests {
 
     @Test func recursionReparentingAndReusedPID() throws {
         let root = row(20, parent: 2), child = row(21, parent: 20), leaf = row(22, parent: 21)
-        var tree = Tree(root: root.id)
+        var tree = Tree(root: root)
         var rows = [20: root, 21: child, 22: leaf, 23: row(23, parent: 99)]
         try tree.refresh(lookup: { rows[Int($0)] }, children: { pid in
             pid == 20 ? [23, 21, 21] : pid == 21 ? [22] : []
@@ -22,17 +22,17 @@ struct AVistaProcessTreeTests {
                 22: row(22, parent: 21, micros: 3), 24: row(24, parent: 20)]
         try tree.refresh(lookup: { rows[Int($0)] }, children: { $0 == 20 ? [24] : [] })
         #expect(tree.descendants == [child.id])
-        #expect(!tree.settled(directRunning: false, groupEmpty: true))
+        #expect(!tree.settled(directRunning: false, groupEmpty: { _ in true }))
         try tree.refresh(lookup: { _ in nil }, children: { _ in [] })
-        #expect(!tree.settled(directRunning: true, groupEmpty: true))
-        #expect(!tree.settled(directRunning: false, groupEmpty: nil))
-        #expect(!tree.settled(directRunning: false, groupEmpty: false))
-        #expect(tree.settled(directRunning: false, groupEmpty: true))
+        #expect(!tree.settled(directRunning: true, groupEmpty: { _ in true }))
+        #expect(!tree.settled(directRunning: false, groupEmpty: { _ in nil }))
+        #expect(!tree.settled(directRunning: false, groupEmpty: { _ in false }))
+        #expect(tree.settled(directRunning: false, groupEmpty: { _ in true }))
     }
 
     @Test func parentReplacedDuringEnumerationCannotAuthorizeChild() throws {
         let root = row(20, parent: 2)
-        var tree = Tree(root: root.id)
+        var tree = Tree(root: root)
         var replaced = false
         try tree.refresh(lookup: { pid in
             if pid == 21 { return row(21, parent: 20) }
@@ -43,7 +43,7 @@ struct AVistaProcessTreeTests {
 
     @Test func unreadableIsNotGone() throws {
         let root = row(20, parent: 2), child = row(21, parent: 20)
-        var tree = Tree(root: root.id)
+        var tree = Tree(root: root)
         try tree.refresh(lookup: { $0 == 20 ? root : child }, children: { $0 == 20 ? [21] : [] })
         #expect(throws: AVistaFault.teardown) {
             try tree.refresh(lookup: { pid in
@@ -80,6 +80,83 @@ struct AVistaProcessTreeTests {
         #expect(!fm.fileExists(atPath: dir.path))
     }
 
+    @MainActor @Test func exitBeforeIdentificationCannotProveGroupEmpty() async throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: base) }
+        let files = try AVistaFiles(base: base)
+        let runner = AVistaProcess(root: files.dir)
+        let exe = URL(fileURLWithPath: "/usr/bin/true")
+        await #expect(throws: AVistaFault.processDied) {
+            _ = try await runner.start(executable: exe, manifest: exe) { task in
+                task.waitUntilExit()
+            }
+        }
+        await #expect(throws: AVistaFault.teardown) { try await runner.stop() }
+    }
+
+    @MainActor @Test func nonLeaderCannotConfirmStopWithUnseenOrphan() async throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: base) }
+        let files = try AVistaFiles(base: base)
+        let exe = base.appendingPathComponent("nonleader")
+        let ready = base.appendingPathComponent("ready")
+        // The intermediate group leader exits before the first scan. Its orphan
+        // keeps that group alive, and the direct child joins it in the same session.
+        let script = #"""
+        #!/usr/bin/python3 -IS
+        import os, sys, time
+        leader = os.fork()
+        if leader == 0:
+            os.setpgid(0, 0)
+            orphan = os.fork()
+            if orphan == 0:
+                time.sleep(60)
+                os._exit(0)
+            with open('../orphan', 'w') as f:
+                print(orphan, file=f)
+            os._exit(0)
+        os.waitpid(leader, 0)
+        os.setpgid(0, leader)
+        open('../ready', 'w').close()
+        sys.stdin.readline()
+        """#
+        try Data(script.utf8).write(to: exe)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: exe.path)
+        let runner = AVistaProcess(root: files.dir)
+        var direct: pid_t = 0, group: pid_t = 0
+        do {
+            _ = try await runner.start(executable: exe, manifest: exe) { task in
+                direct = task.processIdentifier
+                let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+                while task.isRunning && !fm.fileExists(atPath: ready.path) && ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                group = getpgid(direct)
+            }
+            Issue.record("Non-leader launch succeeded")
+        } catch {
+            #expect(error as? AVistaFault == .teardown)
+        }
+        try #require(fm.fileExists(atPath: ready.path) && group > 1 && group != direct)
+        let raw = try String(contentsOf: base.appendingPathComponent("orphan"), encoding: .utf8)
+        let pid = try #require(pid_t(raw.trimmingCharacters(in: .whitespacesAndNewlines)))
+        let orphan = try #require(try Tree.read(pid))
+        try #require(orphan.group == group && orphan.parent == 1 && getsid(pid) == getsid(0))
+        defer { Tree.signal(orphan.id, SIGKILL) }
+        await #expect(throws: AVistaFault.teardown) { try await runner.stop() }
+        #expect(Tree.groupEmpty(direct) == true)
+        #expect(try Tree.read(pid)?.id == orphan.id)
+        #expect(Tree.groupEmpty(group) == false)
+        try #require(Tree.signal(orphan.id, SIGKILL))
+        try await runner.stop()
+        #expect(Tree.groupEmpty(group) == true)
+        try files.dispose()
+    }
+
     @MainActor @Test func cancelledStopStillReapsTermIgnoringOrphan() async throws {
         let fm = FileManager.default
         let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -92,7 +169,7 @@ struct AVistaProcessTreeTests {
         let script = #"""
         #!/bin/sh
         trap '' TERM
-        /bin/sleep 12 &
+        /bin/sleep 60 &
         echo $! > child
         read req
         id=$(printf '%s' "$req" | /usr/bin/sed -E 's/.*"request_id":"([^"]+)".*/\1/')
@@ -103,7 +180,9 @@ struct AVistaProcessTreeTests {
         try Data(script.utf8).write(to: exe)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: exe.path)
         let runner = AVistaProcess(root: files.dir)
-        _ = try await runner.start(executable: exe, manifest: exe)
+        // Parallel suites can delay the main actor past the production hello
+        // deadline even with a reply in the pipe. Only extend fixture setup.
+        _ = try await runner.start(executable: exe, manifest: exe, helloMS: 30_000)
         let record = files.dir.appendingPathComponent("child")
         let raw = try String(contentsOf: record, encoding: .utf8)
         let pid = try #require(pid_t(raw.trimmingCharacters(in: .whitespacesAndNewlines)))
