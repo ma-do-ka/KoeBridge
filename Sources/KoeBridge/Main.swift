@@ -118,7 +118,7 @@ enum ApplicationRelauncher {
     func applicationDidFinishLaunching(_ notification: Notification) {
         EngineDiagnostics.record = { DiagnosticLog.record($0) }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "KoeBridge")
+        updateStatusItemAppearance(isRecording: false, microphoneNotice: nil)
         if let button = item.button {
             button.target = self
             button.action = #selector(statusItemClicked(_:))
@@ -474,24 +474,25 @@ enum ApplicationRelauncher {
 
     private func updateStatusItemAppearance(isRecording: Bool, microphoneNotice notice: MicrophoneNotice?) {
         guard let button = item.button else { return }
-        let symbolName: String
-        let fallbackSymbol: String?
+        let appearance = Self.statusItemAppearance(isRecording: isRecording, microphoneNotice: notice)
+        button.image = appearance.image
+        button.toolTip = appearance.toolTip
+    }
+
+    static func statusItemAppearance(
+        isRecording: Bool, microphoneNotice notice: MicrophoneNotice?,
+        makeImage: (String, String) -> NSImage? = { NSImage(systemSymbolName: $0, accessibilityDescription: $1) }
+    ) -> (image: NSImage?, toolTip: String?) {
         if isRecording {
-            symbolName = "record.circle"
-            fallbackSymbol = nil
-        } else if notice != nil {
-            symbolName = "waveform.badge.exclamationmark"
-            fallbackSymbol = "exclamationmark.triangle.fill"
-        } else {
-            symbolName = "waveform"
-            fallbackSymbol = nil
+            return (makeImage("record.circle", "KoeBridge、録音中"), nil)
         }
-        var image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "KoeBridge")
-        if image == nil, let fallbackSymbol {
-            image = NSImage(systemSymbolName: fallbackSymbol, accessibilityDescription: "KoeBridge")
+        guard let notice else {
+            return (makeImage("waveform", "KoeBridge"), nil)
         }
-        button.image = image
-        button.toolTip = isRecording ? nil : notice?.menuBarTooltip
+        let description = "KoeBridge、\(notice.menuBarTooltip)"
+        let image = makeImage("waveform.badge.exclamationmark", description)
+            ?? makeImage("exclamationmark.triangle.fill", description)
+        return (image, notice.menuBarTooltip)
     }
 
     private func openSystemMicrophoneSettings() {
