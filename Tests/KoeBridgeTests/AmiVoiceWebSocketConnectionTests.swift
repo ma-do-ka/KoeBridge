@@ -1,17 +1,74 @@
 #if os(macOS)
 import Foundation
 import Security
+import Synchronization
 import Testing
 import KoeBridgeCore
 @testable import KoeBridgeEngines
 @testable import KoeBridge
 
-// Parallel CI can starve MainActor continuation delivery long beyond the nominal
-// 5 ms poll interval; CI observed 18.6 s of such delay. These waits observe
-// monotonic in-process progress (enqueued writes, socket state), so the budget is
-// sized at a 60 s equivalent (12,000 x 5 ms) to stay above that evidence while
-// matching the 60 s setup bound. Assertions on the conditions remain exact.
-private let amiVoiceSchedulingWaitIterations = 12_000
+// One counter per event source. Registration and the early-arrival check are
+// atomic. Each wait owns its stream so cancellation cannot end a sibling's wait.
+private final class AmiVoiceSignal: Sendable {
+    enum Failure: Error, Equatable {
+        case timedOut(String, expected: Int, observed: Int)
+        case extraNotification(String, expected: Int, observed: Int)
+    }
+
+    private struct State {
+        var count = 0
+        var waiters: [UUID: (target: Int, output: AsyncStream<Void>.Continuation)] = [:]
+    }
+
+    private let state = Mutex(State())
+
+    func signal() {
+        let ready = state.withLock { state in
+            state.count += 1
+            let count = state.count
+            return state.waiters.values.filter { $0.target == count }
+        }
+        for waiter in ready { waiter.output.yield(()) }
+    }
+
+    // Keep the old 12,000 x 5 ms budget as a single deadline for missing events.
+    func wait(
+        _ message: String, for target: Int = 1, timeout: Duration = .seconds(60),
+        onRegistered: (@Sendable () -> Void)? = nil
+    ) async throws {
+        try Task.checkCancellation()
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        let id = UUID()
+        let (events, output) = AsyncStream<Void>.makeStream()
+        let registered = state.withLock { state in
+            guard state.count < target else { return false }
+            state.waiters[id] = (target, output)
+            return true
+        }
+        if registered {
+            let timer = Task {
+                try await Task.sleep(until: deadline, clock: .continuous)
+                output.finish()
+            }
+            defer {
+                timer.cancel()
+                state.withLock { $0.waiters[id] = nil }
+                output.finish()
+            }
+            onRegistered?()
+            var iterator = events.makeAsyncIterator()
+            let event: Void? = await iterator.next()
+            try Task.checkCancellation()
+            guard event != nil else {
+                throw Failure.timedOut(message, expected: target, observed: state.withLock { $0.count })
+            }
+        }
+        let observed = state.withLock { $0.count }
+        guard observed == target else {
+            throw Failure.extraNotification(message, expected: target, observed: observed)
+        }
+    }
+}
 
 final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
     private let lock = NSLock()
@@ -22,6 +79,7 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
     private var _sentMessages: [URLSessionWebSocketTask.Message] = []
     private var _closeCodes: [URLSessionWebSocketTask.CloseCode] = []
     private var pendingSends: [CheckedContinuation<Void, Error>] = []
+    fileprivate let pendingSendRegistered = AmiVoiceSignal()
     private let frames = AsyncStream<Result<URLSessionWebSocketTask.Message, Error>>.makeStream()
     private let blockSendPredicate: (@Sendable (URLSessionWebSocketTask.Message) -> Bool)?
     private let onSend: (@Sendable (URLSessionWebSocketTask.Message, ScriptedAmiVoiceSocket) -> Void)?
@@ -101,6 +159,7 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
                 }
                 pendingSends.append(continuation)
                 lock.unlock()
+                pendingSendRegistered.signal()
             }
         }
     }
@@ -133,13 +192,55 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
 }
 
 @MainActor struct AmiVoiceWebSocketConnectionTests {
-    private func waitForCondition(_ message: String, until predicate: () -> Bool) async throws {
-        for _ in 0..<amiVoiceSchedulingWaitIterations {
-            if predicate() { return }
-            try await Task.sleep(for: .milliseconds(5))
+    @Test func signalRetainsEarlyNotificationsAndRejectsExtraOnes() async throws {
+        let signal = AmiVoiceSignal()
+        signal.signal()
+        signal.signal()
+        try await signal.wait("early", for: 2, timeout: .zero)
+        await #expect(throws: AmiVoiceSignal.Failure.extraNotification("extra", expected: 1, observed: 2)) {
+            try await signal.wait("extra", timeout: .zero)
         }
-        Issue.record(Comment(rawValue: message))
-        throw CancellationError()
+    }
+
+    @Test func cancellingSignalWaitLeavesSiblingActive() async throws {
+        let signal = AmiVoiceSignal()
+        let registered = AmiVoiceSignal()
+        let cancelled = Task {
+            try await signal.wait("cancelled", onRegistered: { registered.signal() })
+        }
+        let sibling = Task {
+            try await signal.wait("sibling", onRegistered: { registered.signal() })
+        }
+        try await registered.wait("both waiters registered", for: 2)
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        signal.signal()
+        try await sibling.value
+    }
+
+    @Test func missingSignalFailsAtDeadlineWithoutConsumingLaterNotification() async throws {
+        let signal = AmiVoiceSignal()
+        signal.signal()
+        await #expect(throws: AmiVoiceSignal.Failure.timedOut("missing", expected: 2, observed: 1)) {
+            try await signal.wait("missing", for: 2, timeout: .zero)
+        }
+        signal.signal()
+        try await signal.wait("later", for: 2, timeout: .zero)
+    }
+
+    @Test func cancellationDuringOnSendDoesNotSignalPendingRegistration() async throws {
+        let request = try AmiVoiceWebSocketConnection.makeWebSocketRequest(apiKey: "fixture-amivoice-key")
+        let socket = ScriptedAmiVoiceSocket(
+            request: request,
+            blockSendPredicate: { _ in true },
+            onSend: { _, socket in socket.cancel(with: .goingAway, reason: nil) }
+        )
+        await #expect(throws: CancellationError.self) { try await socket.send(.string("e")) }
+        #expect(socket.sentMessages.count == 1)
+        #expect(socket.pendingSendCount == 0)
+        await #expect(throws: AmiVoiceSignal.Failure.timedOut("not registered", expected: 1, observed: 0)) {
+            try await socket.pendingSendRegistered.wait("not registered", timeout: .zero)
+        }
     }
 
     @Test func keyRegistrationQueriesOnlyExistenceAndDistinguishesAccessFailure() {
@@ -584,13 +685,17 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
             capturedSocket = socket
             return socket
         }
+        let utteranceErrorApplied = AmiVoiceSignal()
+        utteranceErrorConn.onError = { [weak utteranceErrorConn] _ in
+            #expect(utteranceErrorConn?.assembler.fatalError != nil)
+            utteranceErrorApplied.signal()
+        }
         try await utteranceErrorConn.sendAudio(Data([0x01, 0x02]))
         let socket = try #require(capturedSocket)
         socket.feed(#"A {"text":"前半の認識結果","code":""}"#)
         socket.feed(#"A {"text":"ignored","code":"b","message":"\#(marker)"}"#)
-        try await waitForCondition("Utterance provider error was not applied") {
-            utteranceErrorConn.assembler.fatalError != nil
-        }
+        try await utteranceErrorApplied.wait("Utterance provider error was not applied")
+        try #require(utteranceErrorConn.assembler.fatalError != nil)
         #expect(utteranceErrorConn.assembler.committedText.isEmpty)
         #expect(utteranceErrorConn.assembler.recoveryText == "前半の認識結果")
         do {
@@ -613,11 +718,15 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
             provideSocket = ws
             return ws
         }
+        let provideErrorApplied = AmiVoiceSignal()
+        provideErrorConn.onError = { [weak provideErrorConn] _ in
+            #expect(provideErrorConn?.assembler.fatalError != nil)
+            provideErrorApplied.signal()
+        }
         try await provideErrorConn.sendAudio(Data([0x01, 0x02]))
         provideSocket?.feed("p can't feed audio data to recognizer server \(marker)")
-        try await waitForCondition("Mid-stream provider error was not applied") {
-            provideErrorConn.assembler.fatalError != nil
-        }
+        try await provideErrorApplied.wait("Mid-stream provider error was not applied")
+        try #require(provideErrorConn.assembler.fatalError != nil)
         do {
             try await provideErrorConn.sendAudio(Data([0x03, 0x04]))
             Issue.record("Expected provider serverUnavailable error")
@@ -666,9 +775,12 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
                 capturedSocket = socket
                 return socket
             }
-            connection.onError = { err in
+            let budgetErrorApplied = AmiVoiceSignal()
+            connection.onError = { [weak connection] err in
                 errorCount += 1
                 lastError = err
+                #expect(connection?.assembler.exceededFinalBudget == true)
+                budgetErrorApplied.signal()
             }
 
             try await connection.sendAudio(Data([0x01, 0x02]))
@@ -677,9 +789,7 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
             socket.feed(#"A {"text":"cd","code":""}"#)
             socket.feed(#"A {"text":"ef","code":""}"#)
 
-            try await waitForCondition("Final budget overrun was not applied") {
-                connection.assembler.exceededFinalBudget
-            }
+            try await budgetErrorApplied.wait("Final budget overrun was not applied")
             #expect(connection.assembler.exceededFinalBudget)
             #expect(connection.assembler.finalCount == 1)
             #expect(connection.assembler.committedText.isEmpty)
@@ -712,7 +822,7 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
         var capturedSocket: ScriptedAmiVoiceSocket?
         let blockedChunk = Data([0x10, 0x11])
         let blockedFrame = Data([0x70, 0x10, 0x11])
-        var enqueuedWrites = 0
+        let enqueuedWrites = AmiVoiceSignal()
         let connection = AmiVoiceWebSocketConnection(
             apiKey: "fixture-amivoice-key",
             finalBudget: TranscriptAssembler.FinalBudget(bytes: 4, identities: 100)
@@ -734,28 +844,23 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
             capturedSocket = socket
             return socket
         }
-        connection.onWriteEnqueued = { enqueuedWrites += 1 }
+        defer { connection.cancel() }
+        connection.onWriteEnqueued = { enqueuedWrites.signal() }
 
         try await connection.sendAudio(Data([0x01, 0x02]))
         let socket = try #require(capturedSocket)
 
         let send1 = Task { try await connection.sendAudio(blockedChunk) }
-        try await waitForCondition("Blocked pipelined write did not reach the socket") {
-            socket.pendingSendCount == 1
-        }
-        #expect(socket.pendingSendCount == 1)
+        try await socket.pendingSendRegistered.wait("Blocked pipelined write did not reach the socket")
+        try #require(socket.pendingSendCount == 1)
 
         // Enqueue p2 fully before creating the end task: this reproduces origin/main's
         // structural guarantee that p2 precedes e in the serialized write queue, so e
         // cannot run first and make send2 fail with .disconnected.
         let send2 = Task { try await connection.sendAudio(Data([0x20, 0x21])) }
-        try await waitForCondition("Pipelined send2 was not enqueued before end") {
-            enqueuedWrites == 3
-        }
+        try await enqueuedWrites.wait("Pipelined send2 was not enqueued before end", for: 3)
         let end = Task { try await connection.endAudioAndAwaitFinal() }
-        try await waitForCondition("Pipelined writes were not all enqueued") {
-            enqueuedWrites == 4
-        }
+        try await enqueuedWrites.wait("Pipelined writes were not all enqueued", for: 4)
 
         socket.feed(#"A {"text":"ab","code":""}"#)
         socket.feed(#"A {"text":"cd","code":""}"#)
@@ -795,7 +900,7 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
 
         // 1. Provider error surfaces ConnectionError.provider to all pipelined callers even when endAudio's defer calls cancel().
         var providerSocket: ScriptedAmiVoiceSocket?
-        var providerEnqueuedWrites = 0
+        let providerEnqueuedWrites = AmiVoiceSignal()
         let providerConn = AmiVoiceWebSocketConnection(apiKey: "fixture-amivoice-key") { request in
             let socket = ScriptedAmiVoiceSocket(
                 request: request,
@@ -810,24 +915,19 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
             providerSocket = socket
             return socket
         }
-        providerConn.onWriteEnqueued = { providerEnqueuedWrites += 1 }
+        defer { providerConn.cancel() }
+        providerConn.onWriteEnqueued = { providerEnqueuedWrites.signal() }
         try await providerConn.sendAudio(Data([0x01, 0x02]))
         let socket0 = try #require(providerSocket)
         let sendP1 = Task { try await providerConn.sendAudio(blockedChunk) }
-        try await waitForCondition("Blocked provider write did not reach the socket") {
-            socket0.pendingSendCount == 1
-        }
-        #expect(socket0.pendingSendCount == 1)
+        try await socket0.pendingSendRegistered.wait("Blocked provider write did not reach the socket")
+        try #require(socket0.pendingSendCount == 1)
 
         // Enqueue p2 fully before creating the end task so p2 precedes e in the queue.
         let sendP2 = Task { try await providerConn.sendAudio(Data([0x20, 0x21])) }
-        try await waitForCondition("Provider pipelined send2 was not enqueued before end") {
-            providerEnqueuedWrites == 3
-        }
+        try await providerEnqueuedWrites.wait("Provider pipelined send2 was not enqueued before end", for: 3)
         let endP = Task { try await providerConn.endAudioAndAwaitFinal() }
-        try await waitForCondition("Provider pipelined writes were not all enqueued") {
-            providerEnqueuedWrites == 4
-        }
+        try await providerEnqueuedWrites.wait("Provider pipelined writes were not all enqueued", for: 4)
 
         socket0.feed("p can't feed audio data to recognizer server")
 
@@ -852,7 +952,7 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
 
         // 2. External connection.cancel() surfaces disconnected to uncancelled pipelined callers.
         var cancelSocket: ScriptedAmiVoiceSocket?
-        var cancelEnqueuedWrites = 0
+        let cancelEnqueuedWrites = AmiVoiceSignal()
         let cancelConn = AmiVoiceWebSocketConnection(apiKey: "fixture-amivoice-key") { request in
             let socket = ScriptedAmiVoiceSocket(
                 request: request,
@@ -867,19 +967,16 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
             cancelSocket = socket
             return socket
         }
-        cancelConn.onWriteEnqueued = { cancelEnqueuedWrites += 1 }
+        defer { cancelConn.cancel() }
+        cancelConn.onWriteEnqueued = { cancelEnqueuedWrites.signal() }
         try await cancelConn.sendAudio(Data([0x01, 0x02]))
         let socket1 = try #require(cancelSocket)
         let sendA1 = Task { try await cancelConn.sendAudio(blockedChunk) }
-        try await waitForCondition("Blocked cancellation write did not reach the socket") {
-            socket1.pendingSendCount == 1
-        }
-        #expect(socket1.pendingSendCount == 1)
+        try await socket1.pendingSendRegistered.wait("Blocked cancellation write did not reach the socket")
+        try #require(socket1.pendingSendCount == 1)
 
         let sendA2 = Task { try await cancelConn.sendAudio(Data([0x20, 0x21])) }
-        try await waitForCondition("Cancellation pipelined write was not enqueued") {
-            cancelEnqueuedWrites == 3
-        }
+        try await cancelEnqueuedWrites.wait("Cancellation pipelined write was not enqueued", for: 3)
 
         cancelConn.cancel()
 
@@ -904,7 +1001,7 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
         // 3. Genuine caller task cancellation surfaces CancellationError to the cancelled caller,
         // while an uncancelled pipelined sibling observes disconnected.
         var callerCancelSocket: ScriptedAmiVoiceSocket?
-        var callerCancelEnqueuedWrites = 0
+        let callerCancelEnqueuedWrites = AmiVoiceSignal()
         let callerCancelConn = AmiVoiceWebSocketConnection(apiKey: "fixture-amivoice-key") { request in
             let socket = ScriptedAmiVoiceSocket(
                 request: request,
@@ -919,19 +1016,16 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
             callerCancelSocket = socket
             return socket
         }
-        callerCancelConn.onWriteEnqueued = { callerCancelEnqueuedWrites += 1 }
+        defer { callerCancelConn.cancel() }
+        callerCancelConn.onWriteEnqueued = { callerCancelEnqueuedWrites.signal() }
         try await callerCancelConn.sendAudio(Data([0x01, 0x02]))
         let socket2 = try #require(callerCancelSocket)
         let sendB1 = Task { try await callerCancelConn.sendAudio(blockedChunk) }
-        try await waitForCondition("Blocked caller-cancellation write did not reach the socket") {
-            socket2.pendingSendCount == 1
-        }
-        #expect(socket2.pendingSendCount == 1)
+        try await socket2.pendingSendRegistered.wait("Blocked caller-cancellation write did not reach the socket")
+        try #require(socket2.pendingSendCount == 1)
 
         let sendB2 = Task { try await callerCancelConn.sendAudio(Data([0x20, 0x21])) }
-        try await waitForCondition("Caller-cancellation pipelined write was not enqueued") {
-            callerCancelEnqueuedWrites == 3
-        }
+        try await callerCancelEnqueuedWrites.wait("Caller-cancellation pipelined write was not enqueued", for: 3)
 
         sendB1.cancel()
 
@@ -1022,7 +1116,8 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
 
     @Test func serializedSendQueuePreservesStrictSBeforePBeforeEOrder() async throws {
         var capturedSocket: ScriptedAmiVoiceSocket?
-        var enqueuedWrites = 0
+        let setupSent = AmiVoiceSignal()
+        let enqueuedWrites = AmiVoiceSignal()
         // The test intentionally withholds the s-ack while queued writers are
         // observed. CI saw the unrelated default 10 s watchdog fire after 18.6 s
         // of parallel scheduling delay; keep it outside that measurement.
@@ -1031,6 +1126,7 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
             setupTimeout: .seconds(60)
         ) { request in
             let socket = ScriptedAmiVoiceSocket(request: request) { message, ws in
+                if case .string(let text) = message, text.hasPrefix("s ") { setupSent.signal() }
                 if case .string(let text) = message, text == "e" {
                     ws.feed(#"A {"text":"順序保証","code":""}"#)
                     ws.feed("e")
@@ -1039,25 +1135,21 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
             capturedSocket = socket
             return socket
         }
-        connection.onWriteEnqueued = { enqueuedWrites += 1 }
+        defer { connection.cancel() }
+        connection.onWriteEnqueued = { enqueuedWrites.signal() }
 
         // Start send1 and wait until lazy "s" has been sent, while withholding "s" ack.
         let send1 = Task { try await connection.sendAudio(Data([0xAA, 0xBB])) }
-        try await waitForCondition("Lazy setup write did not reach the socket") {
-            capturedSocket?.sentMessages.isEmpty == false
-        }
+        try await setupSent.wait("Lazy setup write did not reach the socket")
         let socket = try #require(capturedSocket)
+        try #require(!socket.sentMessages.isEmpty)
 
         // Enqueue send2 before creating the end task so p2 precedes e in the
         // serialized queue; both stay queued while "s" ack is still pending.
         let send2 = Task { try await connection.sendAudio(Data([0xCC, 0xDD])) }
-        try await waitForCondition("Queued send2 was not enqueued before end") {
-            enqueuedWrites == 2
-        }
+        try await enqueuedWrites.wait("Queued send2 was not enqueued before end", for: 2)
         let end = Task { try await connection.endAudioAndAwaitFinal() }
-        try await waitForCondition("Queued writes were not all enqueued before setup completion") {
-            enqueuedWrites == 3
-        }
+        try await enqueuedWrites.wait("Queued writes were not all enqueued before setup completion", for: 3)
 
         // Neither p1, p2, nor e may be written before "s" ack completes.
         #expect(socket.sentMessages.count == 1)
