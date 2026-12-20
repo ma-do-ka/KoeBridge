@@ -978,12 +978,21 @@ extension AmiVoiceVocabularyManagementTests {
         )
         #expect(insertedB)
 
-        let entryBID = try #require(store.loadEntries().first { $0.written == "函館" }?.id)
+        let entryBID = try #require(store.loadEntries().first { zsh.written == "函館" }?.id)
         let gate = FollowUpFirstReplaceGate()
+        let payloadLog = FollowUpPayloadLog()
 
-        transport.replaceHandler = { _ in
+        // The first send fails with an unclassified error: the overwrite may
+        // or may not have landed, so the engine leaves its reflection receipt
+        // behind and fences any immediate re-send (the PR #189 design). Later
+        // sends succeed.
+        transport.replaceHandler = { payloads in
+            await payloadLog.append(payloads)
             await gate.blockFirstReplace()
-            throw FollowUpReplaceFailure.failed
+            if await payloadLog.all().count == 1 {
+                throw FollowUpReplaceFailure.failed
+            }
+            return payloads
         }
 
         await engine.setAutomaticSyncEnabled(true)
@@ -1000,13 +1009,6 @@ extension AmiVoiceVocabularyManagementTests {
 
         await gate.release()
 
-        let reachedFollowUp = await waitForFollowUpPOSTCount(2, transport: transport)
-        #expect(reachedFollowUp)
-
-        for _ in 0..<10 {
-            await Task.yield()
-        }
-
         var drained = false
         for _ in 0..<1_000 {
             if await !engine.isSyncInFlight(for: key) {
@@ -1017,11 +1019,34 @@ extension AmiVoiceVocabularyManagementTests {
         }
         #expect(drained)
         if drained {
-            _ = await initialSync.value
+            let initialOutcome = await initialSync.value
+            #expect(initialOutcome.kind == .storeFailure)
         }
 
-        let postCallsAfterQuiescence = followUpPOSTCount(in: transport)
-        #expect(postCallsAfterQuiescence == 2)
+        // The reserved follow-up was attempted but fenced by the leftover
+        // reflection receipt: exactly one POST so far, no blind re-send and
+        // no retry loop.
+        #expect(followUpPOSTCount(in: transport) == 1)
+        #expect(store.pendingReflection(key) != nil)
+
+        // The designed recovery path resolves the interrupted reflection and
+        // delivers the pending state — the deleted word is gone from the set.
+        AmiVoiceDictionarySyncConsentStore(defaults: defaults)
+            .record(copyIdentifier: AmiVoiceVocabularyManagementCopy.consentCopyIdentifier, at: Date())
+        let resumed = await engine.resumeInterruptedSync(for: key)
+        #expect(resumed.kind == .success)
+        #expect(followUpPOSTCount(in: transport) == 2)
+        #expect(store.pendingReflection(key) == nil)
+
+        let payloads = await payloadLog.all()
+        let recoveryPayloads = try #require(payloads.dropFirst().first)
+        #expect(recoveryPayloads.contains { zsh.written == "青森" })
+        #expect(!recoveryPayloads.contains { zsh.written == "函館" })
+
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+        #expect(followUpPOSTCount(in: transport) == 2)
     }
 }
 
