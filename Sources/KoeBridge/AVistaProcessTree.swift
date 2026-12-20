@@ -16,12 +16,20 @@ struct AVistaProcessTree {
     }
 
     let root: Identity
-    private let observedGroup: pid_t
+    private var rootGroups: Set<pid_t>
     private(set) var descendants: Set<Identity> = []
 
     init(root: Row) {
         self.root = root.id
-        observedGroup = root.group
+        // The child may have left its launch group before the first read.
+        // Both groups can hold unseen orphans, even after a rejected start.
+        rootGroups = [root.id.pid, root.group]
+    }
+
+    private mutating func stillPresent(_ id: Identity, lookup: (pid_t) throws -> Row?) throws -> Bool {
+        guard let row = try lookup(id.pid), row.id == id else { return false }
+        if id == root { rootGroups.insert(row.group) }
+        return true
     }
 
     /// Discover while the parent still exists. Keep previously verified children as
@@ -34,7 +42,7 @@ struct AVistaProcessTree {
         var visited = Set<Identity>()
         while let parent = pending.popLast() {
             guard visited.insert(parent).inserted else { continue }
-            guard try lookup(parent.pid)?.id == parent else {
+            guard try stillPresent(parent, lookup: lookup) else {
                 descendants.remove(parent)
                 continue
             }
@@ -42,7 +50,7 @@ struct AVistaProcessTree {
                 guard pid > 1, pid != root.pid,
                       let child = try lookup(pid), child.parent == parent.pid else { continue }
                 // A PID may have changed hands during the two libproc calls.
-                guard try lookup(parent.pid)?.id == parent else { break }
+                guard try stillPresent(parent, lookup: lookup) else { break }
                 descendants.insert(child.id)
                 pending.append(child.id)
             }
@@ -50,9 +58,7 @@ struct AVistaProcessTree {
     }
 
     func settled(directRunning: Bool, groupEmpty: (pid_t) -> Bool? = Self.groupEmpty) -> Bool {
-        // A rejected non-leader may already have unseen orphans. Only its
-        // observed group can veto cleanup, never a group inferred from its PID.
-        !directRunning && descendants.isEmpty && groupEmpty(observedGroup) == true
+        !directRunning && descendants.isEmpty && rootGroups.allSatisfy { groupEmpty($0) == true }
     }
 
     static func read(_ pid: pid_t) throws -> Row? {
@@ -93,9 +99,16 @@ struct AVistaProcessTree {
     }
 
     @discardableResult
-    static func signal(_ id: Identity, _ number: Int32) -> Bool {
+    mutating func signalRoot(_ number: Int32) -> Bool {
+        Self.signal(root, number) { rootGroups.insert($0) }
+    }
+
+    @discardableResult
+    static func signal(_ id: Identity, _ number: Int32, observedGroup: (pid_t) -> Void = { _ in }) -> Bool {
         guard let current = try? read(id.pid), current.id == id else { return false }
-        return Darwin.kill(id.pid, number) == 0
+        let sent = Darwin.kill(id.pid, number) == 0
+        observedGroup(current.group)
+        return sent
     }
 }
 #endif

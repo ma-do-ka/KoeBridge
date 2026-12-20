@@ -113,9 +113,9 @@ final class AVistaProcess {
     // Also used for setup failures before PID registration. The owner
     // still awaits stop() before releasing the directory lease.
     private func forceStop() {
-        guard task.isRunning, let root = tree?.root else { return }
+        guard task.isRunning else { return }
         try? tree?.refresh()
-        if AVistaProcessTree.signal(root, SIGKILL) { forced = true }
+        if tree?.signalRoot(SIGKILL) == true { forced = true }
     }
     /// Approved A2 exit protocol: successful native-child settlement, not merely parent death.
     static func confirmedExit(launched: Bool, forced: Bool, wasSignal: Bool, code: Int32) -> Bool {
@@ -178,8 +178,8 @@ final class AVistaProcess {
             try? input.fileHandleForWriting.close()
             await waitForRoot(ticks: 12)
         }
-        if task.isRunning, let root = tree?.root {
-            AVistaProcessTree.signal(root, SIGTERM)
+        if task.isRunning, tree != nil {
+            tree?.signalRoot(SIGTERM)
             await waitForRoot(ticks: 48)
             if task.isRunning {
                 forceStop()

@@ -41,6 +41,25 @@ struct AVistaProcessTreeTests {
         #expect(tree.descendants.isEmpty)
     }
 
+    @Test func everyRootGroupMustBeConfirmedEmpty() throws {
+        let root = row(20, parent: 2)
+        var tree = Tree(root: .init(id: root.id, parent: 2, group: 30))
+        var group: pid_t = 40
+        try tree.refresh(lookup: { pid in
+            if pid == 21 { return row(21, parent: 20) }
+            return .init(id: root.id, parent: 2, group: group)
+        }, children: { pid in
+            group = 50
+            return pid == 20 ? [21] : []
+        })
+        try tree.refresh(lookup: { _ in nil }, children: { _ in [] })
+        for candidate: pid_t in [20, 30, 40, 50] {
+            #expect(!tree.settled(directRunning: false, groupEmpty: { $0 != candidate }))
+            #expect(!tree.settled(directRunning: false, groupEmpty: { $0 == candidate ? nil : true }))
+        }
+        #expect(tree.settled(directRunning: false, groupEmpty: { _ in true }))
+    }
+
     @Test func unreadableIsNotGone() throws {
         let root = row(20, parent: 2), child = row(21, parent: 20)
         var tree = Tree(root: root)
@@ -97,6 +116,14 @@ struct AVistaProcessTreeTests {
     }
 
     @MainActor @Test func nonLeaderCannotConfirmStopWithUnseenOrphan() async throws {
+        try await checkNonLeaderStop(orphanInLaunchGroup: false)
+    }
+
+    @MainActor @Test func nonLeaderCannotConfirmStopWithOrphanInLaunchGroup() async throws {
+        try await checkNonLeaderStop(orphanInLaunchGroup: true)
+    }
+
+    @MainActor private func checkNonLeaderStop(orphanInLaunchGroup: Bool) async throws {
         let fm = FileManager.default
         let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: base, withIntermediateDirectories: false)
@@ -104,14 +131,16 @@ struct AVistaProcessTreeTests {
         let files = try AVistaFiles(base: base)
         let exe = base.appendingPathComponent("nonleader")
         let ready = base.appendingPathComponent("ready")
-        // The intermediate group leader exits before the first scan. Its orphan
-        // keeps that group alive, and the direct child joins it in the same session.
+        // Reparent the orphan before the first scan. Either join its group or
+        // leave it in the launch group and join a short-lived helper's group.
         let script = #"""
         #!/usr/bin/python3 -IS
         import os, sys, time
+        keep_launch = \#(orphanInLaunchGroup ? "True" : "False")
         leader = os.fork()
         if leader == 0:
-            os.setpgid(0, 0)
+            if not keep_launch:
+                os.setpgid(0, 0)
             orphan = os.fork()
             if orphan == 0:
                 time.sleep(60)
@@ -120,7 +149,19 @@ struct AVistaProcessTreeTests {
                 print(orphan, file=f)
             os._exit(0)
         os.waitpid(leader, 0)
-        os.setpgid(0, leader)
+        if keep_launch:
+            r, w = os.pipe()
+            leader = os.fork()
+            if leader == 0:
+                os.close(w)
+                os.read(r, 1)
+                os._exit(0)
+            os.setpgid(leader, leader)
+            os.setpgid(0, leader)
+            os.close(w)
+            os.waitpid(leader, 0)
+        else:
+            os.setpgid(0, leader)
         open('../ready', 'w').close()
         sys.stdin.readline()
         """#
@@ -145,14 +186,17 @@ struct AVistaProcessTreeTests {
         let raw = try String(contentsOf: base.appendingPathComponent("orphan"), encoding: .utf8)
         let pid = try #require(pid_t(raw.trimmingCharacters(in: .whitespacesAndNewlines)))
         let orphan = try #require(try Tree.read(pid))
-        try #require(orphan.group == group && orphan.parent == 1 && getsid(pid) == getsid(0))
+        let occupied = orphanInLaunchGroup ? direct : group
+        let vacated = orphanInLaunchGroup ? group : direct
+        try #require(orphan.group == occupied && orphan.parent == 1 && getsid(pid) == getsid(0))
         defer { Tree.signal(orphan.id, SIGKILL) }
         await #expect(throws: AVistaFault.teardown) { try await runner.stop() }
-        #expect(Tree.groupEmpty(direct) == true)
+        #expect(Tree.groupEmpty(vacated) == true)
         #expect(try Tree.read(pid)?.id == orphan.id)
-        #expect(Tree.groupEmpty(group) == false)
+        #expect(Tree.groupEmpty(occupied) == false)
         try #require(Tree.signal(orphan.id, SIGKILL))
         try await runner.stop()
+        #expect(Tree.groupEmpty(direct) == true)
         #expect(Tree.groupEmpty(group) == true)
         try files.dispose()
     }
