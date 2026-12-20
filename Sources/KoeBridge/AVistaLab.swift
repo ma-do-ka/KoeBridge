@@ -35,12 +35,12 @@ struct AVistaCaptureEpoch {
 
 struct AVistaSession {
     enum Phase: Equatable {
-        case off, setup, connecting, ready, authorizing, preview, recording, finishing, recognizing
+        case off, setup, connecting, ready, authorizing, preview, startingRecording, recording, finishing, recognizing
         case result, stopping, failure(AVistaFault)
         case retained(AVistaFault)
         func allowsWindowClose(confirmStop: () -> Bool) -> Bool {
             switch self {
-            case .recording, .finishing, .recognizing: return confirmStop()
+            case .startingRecording, .recording, .finishing, .recognizing: return confirmStop()
             default: return true
             }
         }
@@ -52,6 +52,7 @@ struct AVistaSession {
             case .ready: return "接続済み・カメラ停止中"
             case .authorizing: return "機器と許可を確認中"
             case .preview: return "プレビュー中・録画していません"
+            case .startingRecording: return "録画を開始中"
             case .recording: return "録画中・最長60秒"
             case .finishing: return "収録を終了中"
             case .recognizing: return "このMacで認識中"
@@ -190,6 +191,12 @@ final class AVistaLab: ObservableObject {
     private let measurementFolder: () throws -> URL
     private let operations: CaptureOperations
     private var relockObserver: AVistaRelockObserver?
+
+    struct CaptureOperations {
+        var authorize: @MainActor (AVMediaType) async throws -> Void = { try await AVistaLab.permission($0) }
+        var preview: @MainActor (AVistaCapture) async throws -> Void = { try await $0.preview() }
+        var record: @MainActor (AVistaCapture) async throws -> Void = { try await $0.record() }
+    }
 
     init(defaults: UserDefaults = .standard, sidecarRoot: URL, temporaryDirectory: URL,
          unlocked: @escaping () -> Bool, measurementFolder: @escaping () throws -> URL,
@@ -353,7 +360,7 @@ final class AVistaLab: ObservableObject {
         return runner
     }
 
-    private func permission(_ kind: AVMediaType) async throws {
+    private static func permission(_ kind: AVMediaType) async throws {
         let camera = kind == .video
         let key = camera ? "NSCameraUsageDescription" : "NSMicrophoneUsageDescription"
         guard let value = Bundle.main.object(forInfoDictionaryKey: key) as? String,
@@ -376,7 +383,7 @@ final class AVistaLab: ObservableObject {
         Task {
             guard state.current(token), live else { return }
             do {
-                try await permission(.video)
+                try await operations.authorize(.video)
                 guard state.current(token), live else { return }
                 // Discovery may have returned no devices before camera permission was granted.
                 if cameras.selected == nil { cameras.refresh(AVistaCamera.discover()) }
@@ -394,7 +401,7 @@ final class AVistaLab: ObservableObject {
                     }
                 })
                 capture = camera
-                try await camera.preview()
+                try await operations.preview(camera)
                 guard state.current(token), live else { return }
                 session = camera.session
                 set(.preview)
@@ -406,16 +413,17 @@ final class AVistaLab: ObservableObject {
         guard AVistaSession.canRecord(phase, unlocked: live,
                                       busy: !controller.canStartBenchRecording || controller.benchRecordingActive)
         else { stop(.busy); return }
-        let token = state.enter(.authorizing)
+        // Capture can already be writing before the main actor resumes from record().
+        let token = state.enter(.startingRecording)
         Task {
             guard state.current(token), live else { return }
             do {
-                try await permission(.audio)
+                try await operations.authorize(.audio)
                 guard state.current(token), live else { return }
                 guard controller.beginBenchRecordingSession(onInterrupt: { [weak self] in self?.stop(.cancelled) })
                 else { throw AVistaFault.busy }
                 lease = controller
-                try await capture.record()
+                try await operations.record(capture)
                 guard state.current(token), live else { return }
                 guard let mode = capture.frameRateMode else { throw AVistaFault.capture }
                 frameRateMode = mode

@@ -235,9 +235,14 @@ struct AVistaWindowObserver: NSViewRepresentable {
     @MainActor final class Monitor: NSObject, NSWindowDelegate {
         static let shared = Monitor(lab: .shared)
         private let lab: AVistaLab
+        private let presentAlert: @MainActor (NSAlert) -> NSApplication.ModalResponse
         private weak var observed: NSWindow?
 
-        init(lab: AVistaLab) { self.lab = lab }
+        init(lab: AVistaLab,
+             presentAlert: @escaping @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) {
+            self.lab = lab
+            self.presentAlert = presentAlert
+        }
 
         func attach(to window: NSWindow) {
             guard observed !== window else { return }
@@ -259,7 +264,7 @@ struct AVistaWindowObserver: NSViewRepresentable {
                 alert.informativeText = "進行中の録画や認識を中断します。今回の結果は失われます。"
                 alert.addButton(withTitle: "キャンセル").keyEquivalent = "\u{1b}"
                 alert.addButton(withTitle: "停止して閉じる")
-                return alert.runModal() == .alertSecondButtonReturn
+                return presentAlert(alert) == .alertSecondButtonReturn
             }
         }
 
