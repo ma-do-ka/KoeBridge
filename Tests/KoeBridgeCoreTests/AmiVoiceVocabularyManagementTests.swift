@@ -1207,8 +1207,8 @@ extension AmiVoiceVocabularyManagementTests {
     }
 
     @Test
-    func deleteDuringResumeReservesFollowUp() async throws {
-        let suite = "KoeBridge.deleteDuringResumeReservesFollowUp." + UUID().uuidString
+    func deleteDuringResumeFencesFollowUpAndNextResumeDelivers() async throws {
+        let suite = "KoeBridge.deleteDuringResumeFencesFollowUpAndNextResumeDelivers." + UUID().uuidString
         let (defaults, store, transport, engine, _, management) = try makeManagement(suite: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -1263,9 +1263,6 @@ extension AmiVoiceVocabularyManagementTests {
 
         await gate.release()
 
-        let reachedFollowUp = await waitForFollowUpPOSTCount(3, transport: transport)
-        #expect(reachedFollowUp)
-
         var drained = false
         for _ in 0..<1_000 {
             if await !engine.isSyncInFlight(for: key) {
@@ -1276,17 +1273,36 @@ extension AmiVoiceVocabularyManagementTests {
         }
         #expect(drained)
         if drained {
+            // The recovery send's post-send fence compares the store with
+            // the rows captured before the send; the mid-flight delete
+            // changed them, so this resume ends as a store failure and the
+            // reflection receipt stays (the PR #189 design). The reserved
+            // follow-up was attempted by the wrapper and fenced the same
+            // way — no extra send happened.
             let resumeOutcome = await resume.value
-            #expect(resumeOutcome.kind == .success)
+            #expect(resumeOutcome.kind == .storeFailure)
         }
+        #expect(followUpPOSTCount(in: transport) == 2)
+        #expect(store.pendingReflection(key) != nil)
 
+        // The next resume delivers the pending state: the deleted word is
+        // gone from the set, the receipt clears, and — because the first
+        // resume's wrapper already consumed the reservation — no extra
+        // follow-up trails this send.
+        let secondResume = await engine.resumeInterruptedSync(for: key)
+        #expect(secondResume.kind == .success)
         #expect(followUpPOSTCount(in: transport) == 3)
         #expect(store.pendingReflection(key) == nil)
 
         let payloads = await payloadLog.all()
-        let followUpPayloads = try #require(payloads.last)
-        #expect(followUpPayloads.contains { $0.written == "青森" })
-        #expect(!followUpPayloads.contains { $0.written == "函館" })
+        let deliveredPayloads = try #require(payloads.last)
+        #expect(deliveredPayloads.contains { $0.written == "青森" })
+        #expect(!deliveredPayloads.contains { $0.written == "函館" })
+
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+        #expect(followUpPOSTCount(in: transport) == 3)
     }
 }
 
