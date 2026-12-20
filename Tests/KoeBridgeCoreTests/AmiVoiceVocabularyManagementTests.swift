@@ -1230,13 +1230,13 @@ extension AmiVoiceVocabularyManagementTests {
         let gate = FollowUpFirstReplaceGate()
         let payloadLog = FollowUpPayloadLog()
 
-        transport.replaceHandler = { payloads in
-            await payloadLog.append(payloads)
-            await gate.blockFirstReplace()
-            return payloads
-        }
-
         await engine.setAutomaticSyncEnabled(true)
+
+        // Run one ordinary sync first so the profile exists (the resume path
+        // requires a stored profile) and both entries are on the server set.
+        let initialOutcome = await engine.syncNow(for: key, trigger: .userAction)
+        #expect(initialOutcome.kind == .success)
+        #expect(followUpPOSTCount(in: transport) == 1)
 
         // Seed an interrupted reflection, the state resumeInterruptedSync
         // recovers (same pattern as the monitoring suite).
@@ -1245,11 +1245,17 @@ extension AmiVoiceVocabularyManagementTests {
         AmiVoiceDictionarySyncConsentStore(defaults: defaults)
             .record(copyIdentifier: AmiVoiceVocabularyManagementCopy.consentCopyIdentifier, at: Date())
 
+        transport.replaceHandler = { payloads in
+            await payloadLog.append(payloads)
+            await gate.blockFirstReplace()
+            return payloads
+        }
+
         let resume = Task {
             await engine.resumeInterruptedSync(for: key)
         }
 
-        let started = await waitForFollowUpPOSTCount(1, transport: transport)
+        let started = await waitForFollowUpPOSTCount(2, transport: transport)
         #expect(started)
 
         let deleteOutcome = await management.deleteEntry(id: entryBID, for: key)
@@ -1257,7 +1263,7 @@ extension AmiVoiceVocabularyManagementTests {
 
         await gate.release()
 
-        let reachedFollowUp = await waitForFollowUpPOSTCount(2, transport: transport)
+        let reachedFollowUp = await waitForFollowUpPOSTCount(3, transport: transport)
         #expect(reachedFollowUp)
 
         var drained = false
@@ -1274,11 +1280,11 @@ extension AmiVoiceVocabularyManagementTests {
             #expect(resumeOutcome.kind == .success)
         }
 
-        #expect(followUpPOSTCount(in: transport) == 2)
+        #expect(followUpPOSTCount(in: transport) == 3)
         #expect(store.pendingReflection(key) == nil)
 
         let payloads = await payloadLog.all()
-        let followUpPayloads = try #require(payloads.dropFirst().first)
+        let followUpPayloads = try #require(payloads.last)
         #expect(followUpPayloads.contains { $0.written == "青森" })
         #expect(!followUpPayloads.contains { $0.written == "函館" })
     }
