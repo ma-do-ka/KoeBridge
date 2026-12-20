@@ -6,7 +6,7 @@ enum AVistaSpec {
     static let fps = 25, width = 640, height = 360, hz = 16_000
     static let captureWidth = 1280, captureHeight = 720
     static let videoName = "video.mp4"
-    static let maxMS = 60_000, deadlineMS = 120_000, helloMS = 5_000, graceMS = 5_000
+    static let maxMS = 60_000, deadlineMS = 120_000, helloMS = 30_000, graceMS = 5_000
     static let limit = 65_536, audioLimit = 10 << 20, videoLimit = 256 << 20
     static let audioFormat = "wav_pcm_s16le_16000_mono"
     static let model = "enactic/avista-base"
