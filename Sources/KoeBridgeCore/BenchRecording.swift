@@ -222,7 +222,9 @@ public struct BenchRecordingProgressStore: Equatable, Sendable {
     }
 
     private static func defaultCacheRoot(in home: URL) -> URL {
+        // Resolve only the default cache prefix. Keep bench and audio links visible to O_NOFOLLOW.
         home.appendingPathComponent(".cache", isDirectory: true)
+            .resolvingSymlinksInPath()
             .appendingPathComponent("koebridge-bench", isDirectory: true)
     }
 
