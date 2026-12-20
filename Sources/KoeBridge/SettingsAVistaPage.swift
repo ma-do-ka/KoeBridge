@@ -64,25 +64,45 @@ struct SettingsAVistaPage: View {
                 Text("\(String(AVistaSpec.revision.prefix(8))) / \(String(AVistaSpec.weights.prefix(8)))")
                     .monospacedDigit()
             }
+            if let devices = lab.checkedDevices {
+                Picker("処理する機器", selection: Binding(get: { lab.device }, set: lab.selectDevice)) {
+                    ForEach(devices.choices, id: \.self) { choice in
+                        Text(deviceName(choice)).tag(choice)
+                    }
+                }
+            } else {
+                LabeledContent("処理する機器") {
+                    Text(deviceName(lab.device))
+                    Button("利用可能な機器を確認") { lab.connect(checkDevicesOnly: true) }
+                        .disabled(lab.executable == nil || lab.manifest == nil)
+                }
+                Text("機器の確認では認識プロセスを一度起動して停止します。自動で使う場合は確認を省略できます。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             Toggle("測定モード（削除前に音声と数値メタデータを測定フォルダへ保存）", isOn: $lab.measurementMode)
                 .disabled(!lab.configurable)
             Text("測定モードでは音声が測定フォルダに残ります。通常は処理後に削除します。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
+    private func deviceName(_ device: String) -> String {
+        switch device {
+        case "auto": return "自動（CPU）"
+        case "mps": return "MPS（未対応の処理はCPUを使用）"
+        default: return device.uppercased()
+        }
+    }
     private func connection(_ h: AVistaHello) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            LabeledContent("処理する機器", value: deviceName(lab.device))
             Text("AVista Base · \(h.sidecar_version) · \(String(h.model_revision.prefix(8))) · オフライン")
                 .font(.callout.monospacedDigit()).fixedSize(horizontal: false, vertical: true)
             if !lab.didRecognize {
                 Text("接続を確認しました。モデルの実ファイルは初回認識時に照合します。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Picker("処理する機器", selection: $lab.device) {
-                Text("自動").tag("auto")
-                if h.devices.cpu { Text("CPU").tag("cpu") }
-                if h.devices.mps { Text("MPS").tag("mps") }
-            }.disabled(lab.phase != .ready && lab.phase != .preview && lab.phase != .result)
+            Text("機器を変更するには、ラボを停止してから再接続してください。")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
     @ViewBuilder private var controls: some View {

@@ -7,10 +7,14 @@ import Darwin
 final class AVistaProcess {
     private let task = Process(), input = Pipe(), output = Pipe()
     private let root: URL
+    let launchDevice: String
     private var stopping = false, outstanding = false, launched = false, forced = false
     private var mediaHandedOff = false
     var onExit: (() -> Void)?
-    init(root: URL) { self.root = root }
+    init(root: URL, device: String = "auto") {
+        self.root = root
+        launchDevice = device
+    }
 
     private static func regular(_ file: URL) -> Bool {
         var st = stat()
@@ -23,7 +27,7 @@ final class AVistaProcess {
               FileManager.default.isReadableFile(atPath: manifest.path) else { throw AVistaFault.badFile }
         task.executableURL = executable
         task.arguments = AVistaSpec.args(root: root, manifest: manifest)
-        task.environment = AVistaSpec.offline
+        task.environment = AVistaSpec.environment(device: launchDevice)
         task.currentDirectoryURL = root
         task.standardInput = input
         task.standardOutput = output

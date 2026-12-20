@@ -59,7 +59,9 @@ final class AVistaLab: ObservableObject {
     @Published private(set) var result: AVistaResult?
     @Published private(set) var clip: AVistaClip?
     @Published private(set) var session: AVCaptureSession?
-    @Published var device = "auto"
+    @Published private var selectedDevice = "auto"
+    var device: String { child?.launchDevice ?? selectedDevice }
+    @Published private(set) var checkedDevices: AVistaHello.Devices?
     @Published private(set) var sidecarIsDefault = false
     @Published var measurementMode = false
     private var child: AVistaProcess?
@@ -130,9 +132,16 @@ final class AVistaLab: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url, live, configurable else { return }
         if binary { executable = url } else { manifest = url }
         sidecarIsDefault = false
+        checkedDevices = nil
+        selectedDevice = "auto"
     }
-    func connect() {
+    func selectDevice(_ choice: String) {
+        guard live, configurable, checkedDevices?.choices.contains(choice) == true else { return }
+        selectedDevice = choice
+    }
+    func connect(checkDevicesOnly: Bool = false) {
         guard live, configurable, let executable, let manifest else { return }
+        let requested = checkDevicesOnly ? "auto" : device
         guard Self.activeLab == nil || Self.activeLab === self else { return }
         Self.activeLab = self
         let token = state.enter(.connecting)
@@ -142,13 +151,18 @@ final class AVistaLab: ObservableObject {
             do {
                 let space = try AVistaFiles()
                 files = space
-                let runner = AVistaProcess(root: space.dir)
+                let runner = AVistaProcess(root: space.dir, device: requested)
                 child = runner
                 runner.onExit = { [weak self] in self?.stop(.processDied) }
                 let h = try await runner.start(executable: executable, manifest: manifest)
                 guard state.current(token) else { return }
+                if checkDevicesOnly {
+                    stop(afterProbe: h.devices)
+                    return
+                }
+                // Availability can change between the probe and the actual launch.
+                guard h.devices.choices.contains(requested) else { throw AVistaFault.remote("device_unavailable") }
                 hello = h
-                device = "auto"
                 set(.ready)
             } catch { fail(error, token: token) }
         }
@@ -270,6 +284,11 @@ final class AVistaLab: ObservableObject {
         sweep()
     }
     func stop(_ reason: AVistaFault? = nil) {
+        stop(reason, afterProbe: nil)
+    }
+    private func stop(_ reason: AVistaFault? = nil, afterProbe devices: AVistaHello.Devices?) {
+        // A second stop (window close, relock, quit) cancels a pending return to setup.
+        checkedDevices = devices
         guard phase != .stopping else { return }
         set(.stopping)
         captureEpoch.invalidate()
@@ -278,9 +297,7 @@ final class AVistaLab: ObservableObject {
         result = nil
         didRecognize = false
         clip = nil
-        executable = nil
-        manifest = nil
-        sidecarIsDefault = false
+        selectedDevice = "auto"
         Task {
             if let capture {
                 guard await capture.cancel() else { finishStop(.teardown, confirmed: false); return }
@@ -314,6 +331,15 @@ final class AVistaLab: ObservableObject {
         if let reason { set(.failure(reason)) } else { set(.off) }
         let reply = quitReply
         quitReply = nil
+        if confirmed, phase == .off, reply == nil, let first = checkedDevices?.choices.first, live {
+            selectedDevice = first
+            set(.setup)
+        } else {
+            checkedDevices = nil
+            executable = nil
+            manifest = nil
+            sidecarIsDefault = false
+        }
         if !confirmed, reply != nil { isLeaving = false }
         reply?(confirmed) // AppKit's normal quit waits for confirmed teardown and unlink.
         if !confirmed, let reason, reason == .cleanup || reason == .teardown { presentUnconfirmedStopAlert(reason) }

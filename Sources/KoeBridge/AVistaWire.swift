@@ -16,6 +16,12 @@ enum AVistaSpec {
     static let offline = ["HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
                           "HF_DATASETS_OFFLINE": "1", "PYTHONDONTWRITEBYTECODE": "1",
                           "PYTHONUNBUFFERED": "1", "PYTHONNOUSERSITE": "1", "LANG": "en_US.UTF-8"]
+    static func environment(device: String) -> [String: String] {
+        var environment = offline
+        if device == "mps" { environment["AVISTA_MPS_FALLBACK"] = "1" }
+        return environment
+    }
+
     static func args(root: URL, manifest: URL) -> [String] {
         ["serve", "--protocol", "1", "--allowed-root", root.path, "--model-manifest", manifest.path]
     }
@@ -124,6 +130,11 @@ struct AVistaHello: Decodable {
     let max_duration_ms: Int
     struct Devices: Decodable {
         let cpu, mps: Bool
+        // The current engine resolves "auto" to CPU, even when MPS is available.
+        var choices: [String] {
+            (cpu ? ["auto", "cpu"] : []) + (mps ? ["mps"] : [])
+        }
+
         func accepts(_ choice: String) -> Bool {
             switch choice {
             case "cpu": return cpu
