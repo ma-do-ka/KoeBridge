@@ -27,33 +27,116 @@ enum AVistaSpec {
     }
 }
 
-enum AVistaFault: Error, Equatable {
-    case deniedCamera, deniedMic, cameraKey, noCamera, noMic, busy, detached, disk, cleanup, measurement
-    case badFile, processDied, malformed, oversized, timeout, cancelled, capture, sync, cadence, teardown
-    case remote(String)
-    var message: String {
+enum AVistaStage: String, CaseIterable {
+    case off, setup, connect, ready, previewSetup, preview, recordSetup, record, finish, transcribe
+    case measurement, cleanup, result, stop, failure
+
+    var label: String {
         switch self {
+        case .off: return "ラボ停止中"
+        case .setup: return "接続準備"
+        case .connect: return "接続確認（hello）"
+        case .ready: return "接続済み・待機中"
+        case .previewSetup: return "プレビュー準備"
+        case .preview: return "プレビュー"
+        case .recordSetup: return "録画準備"
+        case .record: return "録画"
+        case .finish: return "録画終了処理"
+        case .transcribe: return "認識"
+        case .measurement: return "測定データの保存"
+        case .cleanup: return "一時ファイルの削除"
+        case .result: return "結果表示中"
+        case .stop: return "停止処理"
+        case .failure: return "エラー表示中"
+        }
+    }
+}
+
+struct AVistaFault: Error, Equatable {
+    enum Kind: String, CaseIterable {
+        case deniedCamera, deniedMic, cameraKey, micKey, noCamera, noMic, busy, detached, disk, cleanup, measurement
+        case badFile, processDied, malformed, oversized, timeout, cancelled, capture, sync, cadence, teardown, remote
+    }
+    let kind: Kind
+    let stage: AVistaStage
+    private let remoteCode: String?
+
+    init(_ kind: Kind, at stage: AVistaStage, code: String? = nil) {
+        self.kind = kind
+        self.stage = stage
+        remoteCode = kind == .remote ? code.flatMap { AVistaWire.codes.contains($0) ? $0 : nil } : nil
+    }
+
+    // Leaf operations supply their native context. Shared helpers are rebound by the calling operation.
+    func at(_ stage: AVistaStage) -> Self { Self(kind, at: stage, code: remoteCode) }
+    static let deniedCamera = Self(.deniedCamera, at: .preview)
+    static let deniedMic = Self(.deniedMic, at: .record)
+    static let cameraKey = Self(.cameraKey, at: .preview)
+    static let micKey = Self(.micKey, at: .record)
+    static let noCamera = Self(.noCamera, at: .preview)
+    static let noMic = Self(.noMic, at: .record)
+    static let busy = Self(.busy, at: .record)
+    static let detached = Self(.detached, at: .record)
+    static let disk = Self(.disk, at: .record)
+    static let cleanup = Self(.cleanup, at: .cleanup)
+    static let measurement = Self(.measurement, at: .measurement)
+    static let badFile = Self(.badFile, at: .connect)
+    static let processDied = Self(.processDied, at: .connect)
+    static let malformed = Self(.malformed, at: .connect)
+    static let oversized = Self(.oversized, at: .connect)
+    static let timeout = Self(.timeout, at: .finish)
+    static let cancelled = Self(.cancelled, at: .record)
+    static let capture = Self(.capture, at: .record)
+    static let sync = Self(.sync, at: .finish)
+    static let cadence = Self(.cadence, at: .record)
+    static let teardown = Self(.teardown, at: .stop)
+    static func remote(_ code: String) -> Self { Self(.remote, at: .connect, code: code) }
+
+    var message: String { "【\(stage.label)】\(detail)" }
+
+    private var detail: String {
+        switch kind {
         case .cameraKey: return "カメラ利用説明がありません。対応する検証版が必要です。"
-        case .deniedCamera: return "カメラ未許可。システム設定で許可してください。"
-        case .deniedMic: return "マイク未許可。システム設定で許可してください。"
+        case .micKey: return "マイク利用説明がありません。対応する検証版が必要です。"
+        case .deniedCamera: return "カメラの許可状態を確認してください。"
+        case .deniedMic: return "マイクの許可状態を確認してください。"
         case .noCamera: return "対応カメラを接続してください。"
         case .noMic: return "マイクを接続してください。"
         case .busy: return "録音や更新が終わってから再試行してください。"
-        case .detached: return "機器が切断されたか、収録が中断しました。再接続してください。"
+        case .detached: return "機器の接続を確認してから再試行してください。"
         case .disk: return "空き容量や一時領域の書き込み権限を確認してください。"
-        case .measurement: return "測定データの書き出しを確認できません。空き容量や測定フォルダの権限を確認してください。"
-        case .cleanup: return "一時ファイルの削除を確認できません。再試行まで停止します。"
-        case .badFile: return "実行ファイル・設定ファイル・入力形式を確認してください。"
-        case .processDied: return "認識プロセスが停止しました。選択した実行ファイルを確認してください。"
+        case .measurement: return "書き出しを確認できません。空き容量や測定フォルダの権限を確認してください。"
+        case .cleanup:
+            if stage == .connect { return "一時領域を準備できません。書き込み権限を確認してください。" }
+            return "一時ファイルの削除を確認できません。再試行まで停止します。"
+        case .badFile:
+            return stage == .connect ? "実行ファイルとモデルの設定ファイルを確認してください。" : "収録ファイルを確認できません。"
+        case .processDied:
+            if stage == .stop { return "認識プロセスの終了を確認できません。もう一度停止してください。" }
+            return "認識プロセスが停止したか、通信できません。実行ファイルを確認してください。"
         case .malformed: return "応答が仕様に一致しません。protocol 1 の版を選んでください。"
-        case .oversized: return "応答が64 KiBを超えました。短く録り直してください。"
-        case .timeout: return "制限時間を超えました。停止後に短く録り直してください。"
+        case .oversized: return "通信データが64 KiBを超えました。認識プログラムの版を確認してください。"
+        case .timeout:
+            switch stage {
+            case .connect: return "応答が制限時間内に届きませんでした。停止後に再接続してください。"
+            case .previewSetup, .preview: return "制限時間を超えました。カメラの接続と許可を確認してください。"
+            case .recordSetup, .record: return "制限時間を超えました。カメラとマイクを確認してください。"
+            case .finish: return "制限時間内に録画を確定できませんでした。空き容量と機器を確認してください。"
+            case .transcribe: return "制限時間を超えました。停止後に短く録り直してください。"
+            case .stop, .cleanup: return "制限時間を超えました。もう一度停止してください。"
+            default: return "制限時間を超えました。再試行してください。"
+            }
         case .cancelled: return "取り消しました。"
-        case .capture: return "音声または映像を記録できません。機器の形式を確認してください。"
-        case .sync: return "音声と映像がずれています。再度録画してください。"
-        case .cadence: return "映像のコマが抜けたか撮影間隔が不安定でした。明るい場所で短く撮り直してください。"
-        case .teardown: return "カメラ・録画処理の停止を確認できません。終了や再開の前に、もう一度停止してください。"
-        case let .remote(code): return "認識エラー（\(code)）。モデルと入力条件を確認してください。"
+        case .capture:
+            return stage == .preview ? "映像を表示できません。カメラを確認してください。" : "収録できません。機器の形式を確認してください。"
+        case .sync: return "音声と映像がずれています。機器の接続を確認してください。"
+        case .cadence: return "映像のコマが抜けたか撮影間隔が不安定でした。カメラの設定を確認してください。"
+        case .teardown: return "停止を確認できません。終了や再開の前に、もう一度停止してください。"
+        case .remote:
+            let code = remoteCode ?? "unknown"
+            return stage == .connect
+                ? "接続できません（\(code)）。認識プログラムとモデルの設定を確認してください。"
+                : "処理できません（\(code)）。モデルと入力条件を確認してください。"
         }
     }
 }
@@ -214,18 +297,18 @@ enum AVistaWire {
         guard data.count <= AVistaSpec.limit else { throw AVistaFault.oversized }
         return data
     }
-    private static func check(_ data: Data, id: UUID) throws {
+    private static func check(_ data: Data, id: UUID, stage: AVistaStage) throws {
         let decoder = JSONDecoder()
         guard data.count < AVistaSpec.limit, String(data: data, encoding: .utf8) != nil,
               let h = try? decoder.decode(Header.self, from: data), h.protocol == 1,
-              UUID(uuidString: h.request_id) == id else { throw AVistaFault.malformed }
+              UUID(uuidString: h.request_id) == id else { throw AVistaFault(.malformed, at: stage) }
         if h.type == "error", let error = try? decoder.decode(Rejection.self, from: data),
            codes.contains(error.code) {
-            if error.code == "timeout" { throw AVistaFault.timeout }
-            if error.code == "cancelled" { throw AVistaFault.cancelled }
-            throw AVistaFault.remote(error.code) // never display arbitrary safe_message
+            if error.code == "timeout" { throw AVistaFault(.timeout, at: stage) }
+            if error.code == "cancelled" { throw AVistaFault(.cancelled, at: stage) }
+            throw AVistaFault(.remote, at: stage, code: error.code) // never display arbitrary safe_message
         }
-        guard h.type == "result" else { throw AVistaFault.malformed }
+        guard h.type == "result" else { throw AVistaFault(.malformed, at: stage) }
     }
     struct Identity {
         let revision, weights: String
@@ -233,7 +316,7 @@ enum AVistaWire {
     }
     // Running app has no mock switch. Tests can explicitly inject a fixture identity.
     static func hello(_ data: Data, id: UUID, pinned: Identity = .base) throws -> AVistaHello {
-        try check(data, id: id)
+        try check(data, id: id, stage: .connect)
         guard let h = try? JSONDecoder().decode(AVistaHello.self, from: data),
               h.offline, h.model_id == AVistaSpec.model, h.devices.accepts("auto"),
               h.max_duration_ms == AVistaSpec.maxMS,
@@ -248,7 +331,7 @@ enum AVistaWire {
         return h
     }
     static func result(_ data: Data, id: UUID, hello: AVistaHello, selected: String) throws -> AVistaResult {
-        try check(data, id: id)
+        try check(data, id: id, stage: .transcribe)
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               obj.keys.contains("peak_rss_bytes"),
               let r = try? JSONDecoder().decode(AVistaResult.self, from: data),
@@ -256,8 +339,8 @@ enum AVistaWire {
               hello.devices.accepts(r.device), selected == "auto" || selected == r.device,
               r.frames_total > 0, (0...r.frames_total).contains(r.frames_mouth_detected),
               r.timings_ms.valid, r.sync_offset_ms.isFinite, (r.peak_rss_bytes ?? 1) > 0
-        else { throw AVistaFault.malformed }
-        guard abs(r.sync_offset_ms) <= Double(AVistaSpec.hostToleranceMS) else { throw AVistaFault.sync }
+        else { throw AVistaFault(.malformed, at: .transcribe) }
+        guard abs(r.sync_offset_ms) <= Double(AVistaSpec.hostToleranceMS) else { throw AVistaFault(.sync, at: .transcribe) }
         return r
     }
 }
