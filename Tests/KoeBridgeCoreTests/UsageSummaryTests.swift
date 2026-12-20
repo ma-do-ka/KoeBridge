@@ -77,6 +77,55 @@ struct UsageSummaryTests {
         #expect(abs(UsageSummary.estimatedCostUSD(geminiSeconds: 3600) - 0.54) < 1e-12)
     }
 
+    @Test func amiVoiceDailyAndMonthlySpeechUseTheSameFallback() throws {
+        let cases: [(measured: Double?, speech: Double, fallbacks: Int)] = [
+            (nil, 10, 1), (-1, 10, 1), (.nan, 10, 1), (.infinity, 10, 1),
+            (0, 0, 0), (2.5, 2.5, 0), (10, 10, 0)
+        ]
+        var samples: [EngineUsageSample] = []
+        for (measured, speech, fallbacks) in cases {
+            let sample = EngineUsageSample(at: now, engine: .amivoice, audioSeconds: 10,
+                                           outcome: .success, speechSeconds: measured)
+            samples.append(sample)
+            let day = UsageSummary.todayTotals(events: [sample], now: now, calendar: calendar)
+            let month = try #require(UsageSummary.amiVoiceMonthlyUsage(events: [sample], now: now).first)
+            #expect(UsageSummary.effectiveAmiVoiceSpeechSeconds(for: sample) == speech)
+            #expect(day.amiVoiceSpeechSeconds == speech)
+            #expect(month.speechSeconds == speech)
+            #expect(month.fallbackToAudioCount == fallbacks)
+        }
+        let month = try #require(UsageSummary.amiVoiceMonthlyUsage(events: samples, now: now).first)
+        #expect(month.speechSeconds == 52.5)
+        #expect(month.fallbackToAudioCount == 4)
+    }
+
+    @Test func amiVoiceMonthlyAndStandaloneCostsRespectCustomAllowanceAndPrice() {
+        let cases: [(speech: Double, free: Double, price: Double, billable: Int, cost: Double)] = [
+            // Speech and allowance are floored independently, with tolerance for floating-point drift.
+            (11.999, 10.75, 0.25, 1, 0.25),
+            (12.0.nextDown, 10.75, 0.25, 2, 0.50),
+            (12, 10.75, 0.25, 2, 0.50),
+            (12.001, 10.75, 0.25, 2, 0.50),
+            (12, 11, 1.5, 1, 1.5),
+            (12, .nan, 0.25, 12, 3),
+            (12, 10, -1, 2, 0),
+            (12, 10, .nan, 2, 0),
+            (12, 10, .infinity, 2, 0)
+        ]
+        for (speech, free, price, billable, cost) in cases {
+            let month = UsageSummary.AmiVoiceEngineMonthUsage(
+                engineVariant: nil, takes: 1, audioSeconds: 15, speechSeconds: speech,
+                freeAllowanceSeconds: free, priceJPYPerSecond: price
+            )
+            let estimate = UsageSummary.estimatedAmiVoiceCostJPY(
+                speechSeconds: speech, freeAllowanceSeconds: free, priceJPYPerSecond: price
+            )
+            #expect(month.billableSeconds == billable)
+            #expect(month.estimatedCostJPY == cost)
+            #expect(estimate == cost)
+        }
+    }
+
     @Test func amiVoiceMonthlyUsageIsolatesEnginesAndJSTMonthBoundaries() throws {
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(secondsFromGMT: 0)!

@@ -73,8 +73,7 @@ public enum UsageSummary {
         }
 
         public var estimatedCostJPY: Double {
-            let safePrice = max(0, priceJPYPerSecond.isFinite ? priceJPYPerSecond : 0)
-            return Double(billableSeconds) * safePrice
+            UsageSummary.amiVoiceCostJPY(billableSeconds: billableSeconds, priceJPYPerSecond: priceJPYPerSecond)
         }
 
         public init(engineVariant: String?, takes: Int, audioSeconds: Double, speechSeconds: Double,
@@ -92,10 +91,14 @@ public enum UsageSummary {
     }
 
     public static func effectiveAmiVoiceSpeechSeconds(for event: EngineUsageSample) -> Double {
+        amiVoiceSpeech(for: event).seconds
+    }
+
+    private static func amiVoiceSpeech(for event: EngineUsageSample) -> (seconds: Double, usedAudio: Bool) {
         if let measured = event.speechSeconds, measured.isFinite, measured >= 0 {
-            return measured
+            return (measured, false)
         }
-        return event.audioSeconds
+        return (event.audioSeconds, true)
     }
 
     public static func dailyTotals(events: [EngineUsageSample], days: Int, now: Date,
@@ -147,10 +150,9 @@ public enum UsageSummary {
             var bucket = grouped[event.engineVariant] ?? Accumulator()
             bucket.takes += 1
             bucket.audioSeconds += event.audioSeconds
-            if let measured = event.speechSeconds, measured.isFinite, measured >= 0 {
-                bucket.speechSeconds += measured
-            } else {
-                bucket.speechSeconds += event.audioSeconds
+            let speech = amiVoiceSpeech(for: event)
+            bucket.speechSeconds += speech.seconds
+            if speech.usedAudio {
                 bucket.fallbackToAudioCount += 1
             }
             grouped[event.engineVariant] = bucket
@@ -186,9 +188,13 @@ public enum UsageSummary {
         freeAllowanceSeconds: Double = amiVoiceFreeSecondsPerEnginePerMonth,
         priceJPYPerSecond: Double = amiVoiceNologJPYPerSecond
     ) -> Double {
+        let billable = wholeBillableSeconds(speechSeconds: speechSeconds, freeAllowanceSeconds: freeAllowanceSeconds)
+        return amiVoiceCostJPY(billableSeconds: billable, priceJPYPerSecond: priceJPYPerSecond)
+    }
+
+    private static func amiVoiceCostJPY(billableSeconds: Int, priceJPYPerSecond: Double) -> Double {
         let safePrice = max(0, priceJPYPerSecond.isFinite ? priceJPYPerSecond : 0)
-        return Double(wholeBillableSeconds(speechSeconds: speechSeconds,
-                                           freeAllowanceSeconds: freeAllowanceSeconds)) * safePrice
+        return Double(billableSeconds) * safePrice
     }
 
     private static func wholeBillableSeconds(speechSeconds: Double, freeAllowanceSeconds: Double) -> Int {
