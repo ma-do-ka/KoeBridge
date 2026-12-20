@@ -698,7 +698,7 @@ public final class AmiVoiceVocabularyManagement: @unchecked Sendable {
             $0.engineState(for: key)?.state.participatesInSnapshot == true
         }
         if remainingParticipates {
-            return await engine.syncNow(for: key, trigger: .userAction)
+            return await engine.syncNowOrReserveFollowUp(for: key, trigger: .userAction)
         }
         return await engine.resyncAfterMonitoredQuarantine(for: key)
     }
