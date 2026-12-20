@@ -35,6 +35,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) unsigned starts;
 @property(nonatomic, readonly) unsigned stops;
 @property(nonatomic, nullable, copy) void (^afterStart)(void);
+@property(nonatomic, nullable, copy) void (^onStop)(void);
 @end
 
 NS_ASSUME_NONNULL_END

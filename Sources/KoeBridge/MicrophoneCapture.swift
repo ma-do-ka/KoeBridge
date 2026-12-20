@@ -70,6 +70,14 @@ final class TapCopySpare: @unchecked Sendable {
 
 /// Engine lifecycle, conversion and inference have separate serial lanes.
 /// The real-time tap only copies; health counters use healthLock.
+/// Shared cancellation signal for post-cleanup observation. A reference type
+/// so one flag can be shared between a capture and its observation chain.
+final class CleanupCancellationFlag: @unchecked Sendable {
+    private let value = Atomic(false)
+    var isCancelled: Bool { value.load(ordering: .acquiring) }
+    func cancel() { value.store(true, ordering: .releasing) }
+}
+
 final class MicrophoneCapture: @unchecked Sendable {
     private static let lifecycleQueue = DispatchQueue(label: "dev.koebridge.microphone-lifecycle", qos: .userInteractive)
     private let processingQueue = DispatchQueue(label: "dev.koebridge.pcm-conversion", qos: .userInitiated)
@@ -89,10 +97,80 @@ final class MicrophoneCapture: @unchecked Sendable {
     private var inputNode: AVAudioNode? // lifecycleQueue only
     // Read after start throws and failed-attempt teardown has completed.
     private(set) var recoveryDisposition: EngineLifetime.Disposition = .normal
+    struct CleanupReadback {
+        let performed: Bool
+        let runningAtCleanup: Bool?
+
+        var field: String {
+            let value = performed ? (runningAtCleanup.map { String($0) } ?? "unknown") : "not_read"
+            return " runningAtCleanup=\(value)"
+        }
+    }
+    private(set) var lastCleanupReadback: CleanupReadback?
+    private var pendingObservation: CleanupObservation?
+
+    // One asynchronous chain per failed attempt. Never hold the lifetime lock
+    // across a native read; discard the sample if a reservation raced either read.
+    final class CleanupObservation: @unchecked Sendable {
+        let lifetime: EngineLifetime
+        let lease: EngineLifetime.Lease
+        let node: AVAudioNode?
+        let capture: UUID
+        let began = ProcessInfo.processInfo.systemUptime
+        private let cancellationFlag: CleanupCancellationFlag?
+        private var count = 0
+        private var lastSample: TimeInterval?
+
+        init(lifetime: EngineLifetime, lease: EngineLifetime.Lease, node: AVAudioNode?, capture: UUID,
+             cancellationFlag: CleanupCancellationFlag? = nil) {
+            self.lifetime = lifetime
+            self.lease = lease
+            self.node = node
+            self.capture = capture
+            self.cancellationFlag = cancellationFlag
+        }
+
+        func sample(now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) -> String? {
+            func eligible() -> Bool {
+                !(cancellationFlag?.isCancelled ?? false)
+                    && now() - began <= 5
+                    && lifetime.canObserveReleasedLease(lease)
+            }
+            guard count < 10, eligible() else { return nil }
+            if let lastSample, now() - lastSample < 0.25 { return nil }
+            let running = LeasedMicrophoneTapGraph.readEngineRunning(lease.resource)
+            guard eligible() else { return nil }
+            let format = node.flatMap { LeasedMicrophoneTapGraph.readNodeFormat($0, input: true, bus: 0) }
+            let sampledAt = now()
+            let elapsed = sampledAt - began
+            guard elapsed <= 5, lifetime.canObserveReleasedLease(lease) else { return nil }
+            lastSample = sampledAt
+            count += 1
+            let state = running.map { String($0) } ?? "unknown"
+            let rate = format.map { String($0.sampleRate) } ?? "unknown"
+            let channels = format.map { String($0.channelCount) } ?? "unknown"
+            return "mic_post_cleanup_sample capture=\(capture.uuidString) elapsed_ms=\(Int(elapsed * 1_000))"
+                + " isRunning=\(state) sampleRate=\(rate) channels=\(channels)"
+        }
+
+        func schedule(_ writer: MicrophoneEvidenceWriter) {
+            let delay: DispatchTimeInterval = .milliseconds(count == 0 ? 0 : 400)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [self] in
+                guard let line = sample() else { return }
+                // A cancellation may race the native reads in sample(). Do not
+                // enqueue a completed sample once cancellation has won the race.
+                guard !(cancellationFlag?.isCancelled ?? false) else { return }
+                writer.enqueue(line)
+                if count < 10, !(cancellationFlag?.isCancelled ?? false) { schedule(writer) }
+            }
+        }
+    }
+
     private let selectedInputUID: String
     private var selectedTarget: MicrophoneSelectionTarget? // lifecycleQueue only
     private let volumeGuard: OutputVolumeGuard?
     private let volumeGuardOwner: UUID
+    private let cleanupObservationCancelled = CleanupCancellationFlag()
     private let volumeGuardStopped = Atomic(false)
     private var volumeGuardLive: Bool {
         !volumeGuardStopped.load(ordering: .acquiring) && !startupGate.isStopped
@@ -327,6 +405,7 @@ final class MicrophoneCapture: @unchecked Sendable {
             } onCancel: { [self] in
                 // Immediate flag prevents a queued engine start from resurrecting
                 // a cancelled take. Teardown itself stays on the lifecycle lane.
+                cleanupObservationCancelled.cancel()
                 stop(.cancelled) { _ in }
             }
         } catch {
@@ -336,9 +415,24 @@ final class MicrophoneCapture: @unchecked Sendable {
                     startupDiagnostics?.note(stage)
                 }
             }
-            await cancelAndWait()
-            speechTrace?.finish()
-            throw error
+            try await withTaskCancellationHandler { [self] in
+                await stopAndWait()
+                // The first handler's scope ended when the operation threw, so
+                // this second handler covers the teardown wait and the decision
+                // to begin post-cleanup polling. Cancellation here only sets the
+                // flag; teardown ordering itself is unchanged.
+                if !(error is CancellationError),
+                   !Task.isCancelled,
+                   !cleanupObservationCancelled.isCancelled,
+                   let microphoneEvidence {
+                    pendingObservation?.schedule(microphoneEvidence)
+                }
+                pendingObservation = nil
+                speechTrace?.finish()
+                throw error
+            } onCancel: { [self] in
+                cleanupObservationCancelled.cancel()
+            }
         }
     }
 
@@ -441,6 +535,16 @@ final class MicrophoneCapture: @unchecked Sendable {
 
     /// Wait for failed-attempt teardown before creating another engine.
     func cancelAndWait() async {
+        await stopAndWait()
+    }
+
+    /// Stops post-cleanup observation without touching teardown state. Called
+    /// when the owning preparation is cancelled while it waits to retry.
+    func stopCleanupObservation() {
+        cleanupObservationCancelled.cancel()
+    }
+
+    private func stopAndWait() async {
         invalidateVolumeGuard()
         startupDiagnostics?.note(.stopRequested)
         startupGate.stop(at: hardware.now())
@@ -1056,11 +1160,13 @@ final class MicrophoneCapture: @unchecked Sendable {
             startupDiagnostics?.begin(.engineStop)
             let stopped = LeasedMicrophoneTapGraph.stopEngine(lease.resource)
             startupDiagnostics?.end(.engineStop)
-            let running = lifetime.needsIndependentStopReadback(lease, hadTap: hadTap)
+            let performed = lifetime.needsIndependentStopReadback(lease, hadTap: hadTap)
+            let running = performed
                 ? LeasedMicrophoneTapGraph.readEngineRunning(lease.resource) : nil
             if hadTap { startupDiagnostics?.begin(.tapRemove) }
             let removed = tap.removeIfOwned()
             if hadTap { startupDiagnostics?.end(.tapRemove) }
+            lastCleanupReadback = CleanupReadback(performed: performed, runningAtCleanup: running)
             cleanupEvidence = .init(stopped: stopped, hadTap: hadTap, removed: removed, runningAtCleanup: running)
             if !stopped || (hadTap && removed != true) || lifetime.cleanupEndsTake(lease) {
                 volumeGuard?.end(volumeGuardOwner)
@@ -1068,6 +1174,7 @@ final class MicrophoneCapture: @unchecked Sendable {
         } else {
             tap.removeIfOwned()
         }
+        let observedNode = inputNode
         inputNode = nil
         selectedTarget = nil
         // Do not drop the process-wide engine owner here. Removing our
@@ -1101,6 +1208,10 @@ final class MicrophoneCapture: @unchecked Sendable {
         if let lease = cleanupLease, let cleanupEvidence {
             let record: ((String) -> Void)? = microphoneEvidence.map { writer in { _ = writer.enqueue($0) } }
             recoveryDisposition = lifetime.finishCleanup(lease, evidence: cleanupEvidence, record: record)
+            if !startupGate.didCommit, microphoneEvidence != nil {
+                pendingObservation = CleanupObservation(lifetime: lifetime, lease: lease, node: observedNode,
+                                                        capture: diagnosticID, cancellationFlag: cleanupObservationCancelled)
+            }
         }
         startupDiagnostics?.end(.leaseRelease)
         guard flushPendingAudio else {
