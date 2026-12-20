@@ -235,6 +235,43 @@ struct AudioActivityEvidenceTests {
             }
         }
     }
+    @Test func lateProofAtOrBelowCapacityReleasesPreRollOnceOnFinish() {
+        // Speech starts at 2 s. One second of pre-roll excludes only the first 32,000 bytes.
+        let leadIn = Data(repeating: 1, count: 32_000)
+        for byteCount in [96_000, SpeechAdmissionBuffer.maximumBytes] {
+            let expected = Data(repeating: 2, count: byteCount - leadIn.count)
+            var detector = SpeechVerification()
+            detector.started()
+            var buffer = SpeechAdmissionBuffer()
+            #expect(buffer.append(leadIn + expected, proof: detector) == nil)
+            #expect(!buffer.overflowed && !buffer.opened)
+
+            detector.observe(confidence: 0.95, start: 2, duration: 0.5)
+            detector.complete()
+            #expect(detector.state == .completed && detector.allowsTranscript)
+            let released = buffer.finish(proof: detector, isDigitalSilence: false)
+            #expect(released == expected)
+            #expect(buffer.opened && buffer.openGeometry?.releasedFrom == 1)
+            #expect(buffer.finish(proof: detector, isDigitalSilence: false) == nil)
+        }
+    }
+    @Test func lateProofAfterOverflowReleasesNothingOnEitherFinish() {
+        var detector = SpeechVerification()
+        detector.started()
+        var buffer = SpeechAdmissionBuffer()
+        let atLimit = Data(repeating: 1, count: SpeechAdmissionBuffer.maximumBytes)
+        #expect(buffer.append(atLimit, proof: detector) == nil)
+        #expect(!buffer.overflowed && !buffer.opened)
+        #expect(buffer.append(Data([2, 0]), proof: detector) == nil)
+        #expect(buffer.overflowed)
+
+        detector.observe(confidence: 0.95, start: 2, duration: 0.5)
+        detector.complete()
+        #expect(detector.state == .completed && detector.allowsTranscript)
+        #expect(buffer.finish(proof: detector, isDigitalSilence: false) == nil)
+        #expect(buffer.finish(proof: detector, isDigitalSilence: false) == nil)
+        #expect(buffer.overflowed && !buffer.opened && buffer.openGeometry == nil)
+    }
     @Test func freshBufferReleasesOnlyItsOwnTakeWhilePreviousAudioIsPending() {
         var previous = SpeechAdmissionBuffer()
         let stale = Data(repeating: 0xAA, count: 48_000)
