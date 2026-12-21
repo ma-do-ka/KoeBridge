@@ -282,7 +282,7 @@ final class AVistaLab: ObservableObject {
     init(defaults: UserDefaults = .standard, sidecarRoot: URL, temporaryDirectory: URL,
          unlocked: @escaping () -> Bool,
          measurementFolder: @escaping () throws -> URL = AVistaMeasurement.folder,
-         record: @escaping (String) -> Void = { DiagnosticLog.record($0) },
+         record: @escaping (String) -> Void,
          operations: CaptureOperations = CaptureOperations()) {
         self.defaults = defaults
         self.sidecarRoot = sidecarRoot
@@ -306,6 +306,18 @@ final class AVistaLab: ObservableObject {
                   measurementFolder: AVistaMeasurement.folder,
                   record: { DiagnosticLog.record($0) },
                   operations: operations)
+    }
+
+    convenience init(sidecarRoot: URL, temporaryDirectory: URL,
+                     unlocked: @escaping () -> Bool,
+                     measurementFolder: @escaping () throws -> URL) {
+        self.init(defaults: .standard,
+                  sidecarRoot: sidecarRoot,
+                  temporaryDirectory: temporaryDirectory,
+                  unlocked: unlocked,
+                  measurementFolder: measurementFolder,
+                  record: { DiagnosticLog.record($0) },
+                  operations: CaptureOperations())
     }
 
     private enum AfterProbe {
