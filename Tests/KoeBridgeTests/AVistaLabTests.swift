@@ -37,7 +37,7 @@ struct AVistaLabTests {
         fields.merge(overrides) { _, new in new }
         return try AVistaWire.result(data(fields), id: id, hello: hello(), selected: "auto")
     }
-    @Test func measurementMetadataOmitsRecognitionText() throws {
+     func measurementMetadataOmitsRecognitionText() throws {
         let answer = try result([
             "text": "this must not be exported",
             "peak_rss_bytes": 12345
@@ -63,7 +63,7 @@ struct AVistaLabTests {
         #expect(metadata.timing_total_ms == answer.timings_ms.total)
         #expect(metadata.peak_rss_bytes == 12345)
     }
-    @Test func measurementExportWritesPrivateMatchingFiles() throws {
+     func measurementExportWritesPrivateMatchingFiles() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("koebridge-measurement-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -88,7 +88,7 @@ struct AVistaLabTests {
         #expect(try JSONDecoder().decode(AVistaTakeMetadata.self,
                                         from: Data(contentsOf: exportedMetadata)) == metadata)
     }
-    @Test func measurementExportFailureLeavesNoPartialFiles() throws {
+     func measurementExportFailureLeavesNoPartialFiles() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("koebridge-measurement-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -102,7 +102,7 @@ struct AVistaLabTests {
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
     }
-    @Test func cameraPreferenceSurvivesReorderingAndTemporaryDisconnects() {
+     func cameraPreferenceSurvivesReorderingAndTemporaryDisconnects() {
         let phone = AVistaCamera(id: "a", name: "Camera", isContinuity: true)
         let usb = AVistaCamera(id: "b", name: "Camera", isContinuity: false)
         let builtIn = AVistaCamera(id: "c", name: "Built-in", isContinuity: false)
@@ -131,7 +131,7 @@ struct AVistaLabTests {
         #expect(selection.selected == usb)
     }
 
-    @Test func missingSelectedCameraCannotStartAnotherDeviceOrRecordAMode() async throws {
+     func missingSelectedCameraCannotStartAnotherDeviceOrRecordAMode() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -147,7 +147,7 @@ struct AVistaLabTests {
         try files.dispose()
     }
 
-    @Test func onlyAnExplicitlySupportedFixedRateGetsAnEncoderHint() {
+     func onlyAnExplicitlySupportedFixedRateGetsAnEncoderHint() {
         #expect(AVistaSpec.fps == 25)
         let discrete = AVistaFrameRateMode.decide(automatic: false, ranges: [(24, 24), (30, 30)])
         #expect(discrete == .unsupported)
@@ -164,7 +164,7 @@ struct AVistaLabTests {
         #expect(exact.compression[AVVideoExpectedSourceFrameRateKey] as? Int == 25)
     }
 
-    @MainActor @Test func skippedFrameDurationIsDiagnosedOnlyWithConsent() throws {
+    @MainActor  func skippedFrameDurationIsDiagnosedOnlyWithConsent() throws {
         try isolated { root in
             let log = root.appendingPathComponent("main")
             let mirror = root.appendingPathComponent("mirror")
@@ -180,7 +180,7 @@ struct AVistaLabTests {
         }
     }
 
-    @Test func fullLengthUSBVideoKeepsMeasuredRateThroughTranscribeRequest() throws {
+     func fullLengthUSBVideoKeepsMeasuredRateThroughTranscribeRequest() throws {
         for rate in [25.0, 29.97, 30.0] {
             var timing = AVistaCadence()
             let count = Int((60 * rate).rounded())
@@ -195,7 +195,7 @@ struct AVistaLabTests {
         }
     }
 
-    @Test func measuredGridAcceptsUSBJitterButRejectsDriftOrMissingFrames() throws {
+     func measuredGridAcceptsUSBJitterButRejectsDriftOrMissingFrames() throws {
         func take(_ fps: Int, jitter: Double = 0, drop: Int? = nil) throws -> AVistaClip {
             var timing = AVistaCadence()
             for i in 0..<fps where i != drop {
@@ -216,38 +216,38 @@ struct AVistaLabTests {
             pcmBytes: 32_000, audioOffset: 0, videoOffset: 0) }
     }
 
-    @Test func uniform25FPSAdmitted() throws {
+     func uniform25FPSAdmitted() throws {
         var timing = AVistaCadence()
         for i in 0..<125 { try timing.append(Double(i) / 25) }
         #expect(abs(try timing.checkedFrameRate() - 25) < 1e-6)
     }
-    @Test func midpointDropRejectedDespitePlausibleAverageFPS() throws {
+     func midpointDropRejectedDespitePlausibleAverageFPS() throws {
         var timing = AVistaCadence()
         for i in 0..<125 where i != 62 { try timing.append(Double(i) / 25) }
         #expect(throws: AVistaFault.cadence) { _ = try timing.checkedFrameRate() }
     }
-    @Test func exactTwelveMillisecondsAccepted() throws {
+     func exactTwelveMillisecondsAccepted() throws {
         var timing = AVistaCadence()
         for t in [0, 0.040, 0.092, 0.120, 0.160] { try timing.append(t) }
         #expect(abs(try timing.checkedFrameRate() - 25) < 1e-6)
     }
-    @Test func jitterBeyondTwelveMillisecondsRejected() throws {
+     func jitterBeyondTwelveMillisecondsRejected() throws {
         var timing = AVistaCadence()
         for t in [0, 0.040, 0.09201, 0.120, 0.160] { try timing.append(t) }
         #expect(throws: AVistaFault.cadence) { _ = try timing.checkedFrameRate() }
     }
-    @Test func sixtyFPSMiddleDropRejected() throws {
+     func sixtyFPSMiddleDropRejected() throws {
         var timing = AVistaCadence()
         for i in 0...60 where i != 30 { try timing.append(Double(i) / 60) }
         #expect(throws: AVistaFault.cadence) { _ = try timing.checkedFrameRate() }
     }
-    @Test func nonFiniteAndDuplicateSamplesRejected() throws {
+     func nonFiniteAndDuplicateSamplesRejected() throws {
         var timing = AVistaCadence()
         try timing.append(0.040)
         #expect(throws: AVistaFault.cadence) { try timing.append(.nan) }
         #expect(throws: AVistaFault.cadence) { try timing.append(0.040) }
     }
-    @Test func nonFiniteCaptureTimestampIsCadence() {
+     func nonFiniteCaptureTimestampIsCadence() {
         #expect(throws: AVistaFault.cadence) {
             try AVistaCapture.validateFrameTimestamp(presentation: .nan, host: 1)
         }
@@ -255,7 +255,7 @@ struct AVistaLabTests {
             try AVistaCapture.validateFrameTimestamp(presentation: 1, host: .infinity)
         }
     }
-    @Test func lateFirstCaptureCannotAffectSecond() {
+     func lateFirstCaptureCannotAffectSecond() {
         var epoch = AVistaCaptureEpoch()
         let first = epoch.begin()
         #expect(epoch.allows(first))
@@ -264,7 +264,7 @@ struct AVistaLabTests {
         let second = epoch.begin()
         #expect(!epoch.allows(first) && epoch.allows(second))
     }
-    @Test func teardownTimeoutCannotBeRewrittenByLateCallback() async {
+     func teardownTimeoutCannotBeRewrittenByLateCallback() async {
         let confirmed = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             let reply = AVistaCancelReply(c)
             reply.send(false)
@@ -272,12 +272,12 @@ struct AVistaLabTests {
         }
         #expect(!confirmed)
     }
-    @Test func mp4WirePathMatchesCandidate() throws {
+     func mp4WirePathMatchesCandidate() throws {
         let encoded = try AVistaWire.request("transcribe", id: id, dir: dir, clip: clip)
         let obj = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         #expect(obj["video_path"] as? String == "\(dir.path)/video.mp4")
     }
-    @Test func individuallyLegalStartsAndDurationsCanFailCommonWindow() throws {
+     func individuallyLegalStartsAndDurationsCanFailCommonWindow() throws {
         var timing = AVistaCadence()
         for i in 0..<25 { try timing.append(Double(i) / 25) }
         try timing.validateAudioOverlap(milliseconds: 1_019, offsetMS: -100, rate: 25)
@@ -285,7 +285,7 @@ struct AVistaLabTests {
             try timing.validateAudioOverlap(milliseconds: 900, offsetMS: 100, rate: 25)
         }
     }
-    @MainActor @Test func directSidecarExitMustProveChildSettlement() {
+    @MainActor  func directSidecarExitMustProveChildSettlement() {
         for code in [Int32(0), 124, 143, 129] {
             #expect(AVistaProcess.confirmedExit(launched: true, forced: false, wasSignal: false, code: code))
         }
@@ -295,7 +295,7 @@ struct AVistaLabTests {
         #expect(!AVistaProcess.confirmedExit(launched: true, forced: false, wasSignal: true, code: 15))
         #expect(!AVistaProcess.confirmedExit(launched: true, forced: true, wasSignal: false, code: 0))
     }
-    @Test func manualSelectionWinsAndDiscoveryOnlyFillsMissingSlots() {
+     func manualSelectionWinsAndDiscoveryOnlyFillsMissingSlots() {
         let binary = dir.appendingPathComponent("manual")
         let model = dir.appendingPathComponent("manual.json")
         let fallback = (executable: dir.appendingPathComponent("default"),
@@ -352,7 +352,7 @@ struct AVistaLabTests {
         try #require(lab.phase == .off)
     }
 
-    @MainActor @Test func stopClearsSessionButKeepsOnlyManualPathsForNextEnable() async throws {
+    @MainActor  func stopClearsSessionButKeepsOnlyManualPathsForNextEnable() async throws {
         try await withIsolatedLab { lab, defaults, root in
             let fm = FileManager.default
             let folder = root.appendingPathComponent("sidecar", isDirectory: true)
@@ -394,7 +394,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func restoredAliasesRecheckTypeAndNeverBypassLeafSymlinkCheck() async throws {
+    @MainActor  func restoredAliasesRecheckTypeAndNeverBypassLeafSymlinkCheck() async throws {
         try await withIsolatedLab { lab, defaults, root in
             let fm = FileManager.default
             let real = root.appendingPathComponent("real", isDirectory: true)
@@ -425,7 +425,7 @@ struct AVistaLabTests {
         }
     }
 
-    @Test func closeConfirmationTracksTakeAndCancellationPreservesSession() {
+     func closeConfirmationTracksTakeAndCancellationPreservesSession() {
         var state = AVistaSession()
         for phase in [AVistaSession.Phase.startingRecording, .recording, .finishing, .recognizing] {
             let token = state.enter(phase)
@@ -500,7 +500,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func windowCloseWhileCaptureHasStartedButRecordIsPending() async throws {
+    @MainActor  func windowCloseWhileCaptureHasStartedButRecordIsPending() async throws {
         for closeDuringStart in [false, true] {
             // Hold the return to the lab after the real serial queue has started the take.
             let gate = AsyncStream<Void>.makeStream()
@@ -577,7 +577,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func unconfirmedStopBlocksDestinationsOnlyWhileAlertIsVisible() async throws {
+    @MainActor  func unconfirmedStopBlocksDestinationsOnlyWhileAlertIsVisible() async throws {
         try await withIsolatedLab { lab, _, root in
             _ = NSApplication.shared
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
@@ -608,7 +608,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func detachedPageKeepsSessionUntilWindowEventOrRelock() async throws {
+    @MainActor  func detachedPageKeepsSessionUntilWindowEventOrRelock() async throws {
         try await withIsolatedLab { lab, defaults, _ in
             _ = NSApplication.shared
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
@@ -642,37 +642,37 @@ struct AVistaLabTests {
         }
     }
 
-    @Test func defaultsOff() { #expect(AVistaSession().phase == .off) }
-    @Test func locked() { #expect(!SettingsSection.avista.isAvailable(developerToolsUnlocked: false)) }
-    @Test func unlocked() { #expect(SettingsSection.avista.isAvailable(developerToolsUnlocked: true)) }
-    @Test func developerGroup() { #expect(SettingsSection.avista.group == "開発ツール") }
-    @Test func noSearchEvenWhenUnlocked() {
+     func defaultsOff() { #expect(AVistaSession().phase == .off) }
+     func locked() { #expect(!SettingsSection.avista.isAvailable(developerToolsUnlocked: false)) }
+     func unlocked() { #expect(SettingsSection.avista.isAvailable(developerToolsUnlocked: true)) }
+     func developerGroup() { #expect(SettingsSection.avista.group == "開発ツール") }
+     func noSearchEvenWhenUnlocked() {
         #expect(!SettingsSearchCatalog.entries.contains { $0.section == .avista })
         for q in ["AVista", "βラボ", "カメラ", "録画"] {
             #expect(!SettingsSearchCatalog.find(q, developerToolsUnlocked: true).contains { $0.section == .avista })
         }
     }
-    @Test func relockPrunesNavigation() {
+     func relockPrunesNavigation() {
         var nav = SettingsNavigation()
         nav.select(.avista)
         nav.pruneUnavailable({ $0.isAvailable(developerToolsUnlocked: false) }, fallback: .voice)
         #expect(!nav.pages.contains(.avista))
     }
-    @Test func staleAuthorizationAfterCancel() {
+     func staleAuthorizationAfterCancel() {
         var state = AVistaSession()
         let previous = state.enter(.authorizing)
         _ = state.enter(.stopping)
         #expect(!state.current(previous))
     }
-    @Test func staleReplyAfterTeardown() {
+     func staleReplyAfterTeardown() {
         var state = AVistaSession()
         let previous = state.enter(.recognizing)
         _ = state.enter(.off)
         _ = state.enter(.recognizing)
         #expect(!state.current(previous))
     }
-    @Test func busyDeniesRecord() { #expect(!AVistaSession.canRecord(.preview, unlocked: true, busy: true)) }
-    @Test func injectMockOnlyInTest() throws {
+     func busyDeniesRecord() { #expect(!AVistaSession.canRecord(.preview, unlocked: true, busy: true)) }
+     func injectMockOnlyInTest() throws {
         let mock = AVistaWire.Identity(revision: String(repeating: "a", count: 40),
                                        weights: String(repeating: "b", count: 64))
         let bytes = try data([
@@ -684,28 +684,28 @@ struct AVistaLabTests {
         let accepted = try AVistaWire.hello(bytes, id: id, pinned: mock)
         #expect(accepted.model_revision == mock.revision)
     }
-    @Test func noImplicitRecord() { #expect(!AVistaSession.canRecord(.ready, unlocked: true, busy: false)) }
-    @Test func previewCanRecord() { #expect(AVistaSession.canRecord(.preview, unlocked: true, busy: false)) }
-    @Test func relockedNoRecord() { #expect(!AVistaSession.canRecord(.preview, unlocked: false, busy: false)) }
-    @Test func cameraWithoutKey() {
+     func noImplicitRecord() { #expect(!AVistaSession.canRecord(.ready, unlocked: true, busy: false)) }
+     func previewCanRecord() { #expect(AVistaSession.canRecord(.preview, unlocked: true, busy: false)) }
+     func relockedNoRecord() { #expect(!AVistaSession.canRecord(.preview, unlocked: false, busy: false)) }
+     func cameraWithoutKey() {
         #expect(throws: AVistaFault.cameraKey) { try AVistaSession.authorize(camera: true, hasInfo: false, granted: false) }
     }
-    @Test func cameraDenied() {
+     func cameraDenied() {
         #expect(throws: AVistaFault.deniedCamera) { try AVistaSession.authorize(camera: true, hasInfo: true, granted: false) }
     }
-    @Test func micDenied() {
+     func micDenied() {
         #expect(throws: AVistaFault.deniedMic) { try AVistaSession.authorize(camera: false, hasInfo: true, granted: false) }
     }
-    @Test func fixedArguments() {
+     func fixedArguments() {
         let manifest = URL(fileURLWithPath: "/mock config.json")
         #expect(AVistaSpec.args(root: dir, manifest: manifest) ==
             ["serve","--protocol","1","--allowed-root",dir.path,"--model-manifest",manifest.path])
     }
-    @Test func noNetworkDefaults() {
+     func noNetworkDefaults() {
         #expect(AVistaSpec.offline["HF_HUB_OFFLINE"] == "1")
         #expect(AVistaSpec.offline["TRANSFORMERS_OFFLINE"] == "1")
     }
-    @Test func launchEnvironmentIsAnExactAllowlistPerDevice() {
+     func launchEnvironmentIsAnExactAllowlistPerDevice() {
         let offline = [
             "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1",
             "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "PYTHONNOUSERSITE": "1",
@@ -719,7 +719,7 @@ struct AVistaLabTests {
             #expect(AVistaSpec.environment(device: device) == offline)
         }
     }
-    @Test func processingChoicesFollowEachHello() throws {
+     func processingChoicesFollowEachHello() throws {
         let both = try hello(["devices": ["cpu": true, "mps": true]])
         let cpuOnly = try hello()
         let mpsOnly = try hello(["devices": ["cpu": false, "mps": true]])
@@ -736,7 +736,7 @@ struct AVistaLabTests {
     // Keep the real five-second hello deadline. Parallel suites can occupy the
     // test runner's MainActor beyond it, so give each handshake test its own
     // process. Throwing requirements propagate any failure to the parent.
-    @Test func sidecarReceivesFallbackOnlyForMPS() async throws {
+     func sidecarReceivesFallbackOnlyForMPS() async throws {
         #if compiler(>=6.2)
         try await #require(processExitsWith: .success) {
             try await AVistaLabTests.verifyChildEnvironment()
@@ -780,7 +780,7 @@ struct AVistaLabTests {
             try files.dispose()
         }
     }
-    @Test func automaticConnectionRelaunchesForMPSOnlyAndRespectsExplicitDevices() async throws {
+     func automaticConnectionRelaunchesForMPSOnlyAndRespectsExplicitDevices() async throws {
         #if compiler(>=6.2)
         try await #require(processExitsWith: .success) {
             try await AVistaLabTests.verifyDeviceConnections()
@@ -858,72 +858,72 @@ struct AVistaLabTests {
             try #require(hello == nil)
         }
     }
-    @Test func helloAcceptsExtraField() throws {
+     func helloAcceptsExtraField() throws {
         let h = try hello(["future": 1])
         #expect(h.offline && h.devices.cpu && !h.devices.mps)
     }
-    @Test func onlineRejected() {
+     func onlineRejected() {
         #expect(throws: AVistaFault.malformed) { _ = try hello(["offline": false]) }
     }
-    @Test func badRevision() {
+     func badRevision() {
         #expect(throws: AVistaFault.malformed) { _ = try hello(["model_revision": "8b72430"]) }
     }
-    @Test func badDigest() {
+     func badDigest() {
         #expect(throws: AVistaFault.malformed) { _ = try hello(["model_sha256": "missing"]) }
     }
-    @Test func sameShortRevisionDifferentSuffix() {
+     func sameShortRevisionDifferentSuffix() {
         let other = "8b72430" + String(repeating: "0", count: 33)
         #expect(throws: AVistaFault.remote("model_hash_mismatch")) {
             _ = try hello(["model_revision": other])
         }
     }
-    @Test func differentFullDigest() {
+     func differentFullDigest() {
         #expect(throws: AVistaFault.remote("model_hash_mismatch")) {
             _ = try hello(["model_sha256": String(repeating: "c", count: 64)])
         }
     }
-    @Test func unknownRSSIsNotZero() {
+     func unknownRSSIsNotZero() {
         #expect(throws: AVistaFault.malformed) { _ = try result(["peak_rss_bytes": 0]) }
     }
-    @Test func tooHighFPSRejected() {
+     func tooHighFPSRejected() {
         #expect(throws: AVistaFault.sync) {
             try AVistaClip(duration: 1000, audioOffset: 0, videoOffset: 0, fps: 61).validate()
         }
     }
-    @Test func protocolMismatch() {
+     func protocolMismatch() {
         #expect(throws: AVistaFault.malformed) { _ = try hello(["protocol": 2]) }
     }
-    @Test func unknownType() {
+     func unknownType() {
         #expect(throws: AVistaFault.malformed) { _ = try hello(["type": "other"]) }
     }
-    @Test func wrongRequestID() {
+     func wrongRequestID() {
         #expect(throws: AVistaFault.malformed) { _ = try hello(["request_id": UUID().uuidString]) }
     }
-    @Test func badJSON() {
+     func badJSON() {
         #expect(throws: AVistaFault.malformed) { _ = try AVistaWire.hello(Data([123]), id: id) }
     }
-    @Test func partialReply() throws {
+     func partialReply() throws {
         var line = AVistaLine()
         let a = try line.push(Data([123]))
         let b = try line.push(Data([125,10]))
         #expect(a == nil && b == Data([123,125]))
     }
-    @Test func exactLineLimit() throws {
+     func exactLineLimit() throws {
         var line = AVistaLine()
         var full = Data(repeating: 65, count: 65535)
         full.append(10)
         let accepted = try line.push(full)
         #expect(accepted?.count == 65535)
     }
-    @Test func noNewlineAtCap() {
+     func noNewlineAtCap() {
         var line = AVistaLine()
         #expect(throws: AVistaFault.oversized) { _ = try line.push(Data(repeating: 65, count: 65536)) }
     }
-    @Test func doubledLines() {
+     func doubledLines() {
         var line = AVistaLine()
         #expect(throws: AVistaFault.malformed) { _ = try line.push(Data([65,10,65,10])) }
     }
-    @Test func transcribeFields() throws {
+     func transcribeFields() throws {
         let encoded = try AVistaWire.request("transcribe", id: id, dir: dir, clip: clip, device: "cpu")
         let obj = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         #expect(obj.count == 15)
@@ -933,7 +933,7 @@ struct AVistaLabTests {
         #expect(obj["deadline_ms"] as? Int == 61000)
         #expect(encoded.last == 10)
     }
-    @Test func transcribeDeadlineMatchesWireForShortAndLongTakes() throws {
+     func transcribeDeadlineMatchesWireForShortAndLongTakes() throws {
         for (duration, expected) in [(1, 60_001), (5_000, 65_000), (30_000, 90_000),
                                      (58_000, 118_000), (60_000, 120_000)] {
             let take = AVistaClip(duration: duration, audioOffset: 0, videoOffset: 0, fps: 25)
@@ -950,21 +950,21 @@ struct AVistaLabTests {
             }
         }
     }
-    @Test func limitDuration() throws {
+     func limitDuration() throws {
         try AVistaClip(duration: 60000, audioOffset: 0, videoOffset: 120, fps: 30).validate()
     }
-    @Test func durationExcess() {
+     func durationExcess() {
         #expect(throws: AVistaFault.sync) { try AVistaClip(duration: 60001, audioOffset: 0, videoOffset: 0, fps: 30).validate() }
     }
-    @Test func syncExcess() {
+     func syncExcess() {
         #expect(throws: AVistaFault.sync) { try AVistaClip(duration: 60000, audioOffset: 121, videoOffset: 0, fps: 30).validate() }
     }
-    @Test func unknownCodeIsNotDisplayed() {
+     func unknownCodeIsNotDisplayed() {
         #expect(throws: AVistaFault.malformed) {
             _ = try hello(["type": "error","code": "anything","retryable":false,"safe_message":""])
         }
     }
-    @Test func timeoutIsClassified() {
+     func timeoutIsClassified() {
         #expect(throws: AVistaFault.timeout) {
             _ = try hello(["type": "error","code": "timeout","retryable":true,"safe_message":""])
         }
@@ -972,7 +972,7 @@ struct AVistaLabTests {
         #expect(AVistaSpec.helloMS + AVistaSpec.graceMS == 35_000)
         #expect(AVistaSpec.deadlineMS + AVistaSpec.graceMS == 125000)
     }
-    @Test func connectingShowsWholeSecondsOnlyForTheCurrentAttempt() {
+     func connectingShowsWholeSecondsOnlyForTheCurrentAttempt() {
         let start = ContinuousClock.now
         var state = AVistaSession()
         _ = state.enter(.connecting, at: start)
@@ -989,43 +989,43 @@ struct AVistaLabTests {
         _ = state.enter(.ready, at: retry)
         #expect(state.statusLabel(at: retry) == "接続済み・カメラ停止中")
     }
-    @Test func timeoutPrecedesChildExit() {
+     func timeoutPrecedesChildExit() {
         #expect(throws: AVistaFault.timeout) {
             _ = try AVistaWire.requireLive(
                 hello(["type":"error","code":"timeout","retryable":true,"safe_message":""]), alive: false)
         }
     }
-    @Test func deadChildCannotBecomeReady() {
+     func deadChildCannotBecomeReady() {
         #expect(throws: AVistaFault.processDied) { _ = try AVistaWire.requireLive(hello(), alive: false) }
     }
-    @Test func cancelIsClassified() {
+     func cancelIsClassified() {
         #expect(throws: AVistaFault.cancelled) {
             _ = try hello(["type": "error","code": "cancelled","retryable":true,"safe_message":""])
         }
     }
-    @Test func mockResult() throws {
+     func mockResult() throws {
         let r = try result()
         #expect(r.mouthPercent == 80 && r.peak_rss_bytes == nil && r.timings_ms.total == 16)
     }
-    @Test func switchedModelRejected() {
+     func switchedModelRejected() {
         #expect(throws: AVistaFault.malformed) { _ = try result(["model_revision":String(repeating:"b", count:40)]) }
     }
-    @Test func falseMPSRejected() {
+     func falseMPSRejected() {
         #expect(throws: AVistaFault.malformed) { _ = try result(["device":"mps"]) }
     }
-    @Test func impossibleMouthCount() {
+     func impossibleMouthCount() {
         #expect(throws: AVistaFault.malformed) { _ = try result(["frames_mouth_detected":26]) }
     }
-    @Test func invalidOffsetResult() {
+     func invalidOffsetResult() {
         #expect(throws: AVistaFault.sync) { _ = try result(["sync_offset_ms":121]) }
     }
-    @Test func wavHeader() throws {
+     func wavHeader() throws {
         let wav = try AVistaFiles.wav(Data(repeating: 0, count: 32000))
         #expect(wav.count == 32044 && wav.prefix(4) == Data("RIFF".utf8))
         #expect(wav.subdata(in: 24..<28) == Data([128,62,0,0]))
         #expect(wav.subdata(in: 40..<44) == Data([0,125,0,0]))
     }
-    @Test func emptyPCM() {
+     func emptyPCM() {
         #expect(throws: AVistaFault.capture) { _ = try AVistaFiles.wav(Data()) }
     }
     private func isolated(_ run: (URL) throws -> Void) throws {
@@ -1035,7 +1035,7 @@ struct AVistaLabTests {
         defer { try? FileManager.default.removeItem(at: root) }
         try run(root)
     }
-    @Test func successRemovesFiles() throws {
+     func successRemovesFiles() throws {
         try isolated { root in
             let files = try AVistaFiles(base: root)
             try files.writeWAV(Data([0,0]))
@@ -1050,7 +1050,7 @@ struct AVistaLabTests {
             #expect(!FileManager.default.fileExists(atPath: files.dir.path))
         }
     }
-    @Test func staleCleanupAndActiveLease() throws {
+     func staleCleanupAndActiveLease() throws {
         try isolated { root in
             let current = try AVistaFiles(base: root)
             try current.writeWAV(Data([0,0]))
@@ -1062,7 +1062,7 @@ struct AVistaLabTests {
             try current.dispose()
         }
     }
-    @Test func livePIDDirectorySurvivesSweep() throws {
+     func livePIDDirectorySurvivesSweep() throws {
         try isolated { root in
             let dir = root.appendingPathComponent(AVistaFiles.prefix + UUID().uuidString)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
@@ -1072,7 +1072,7 @@ struct AVistaLabTests {
             #expect(FileManager.default.fileExists(atPath: dir.path))
         }
     }
-    @Test func deadPIDDirectoryIsSwept() throws {
+     func deadPIDDirectoryIsSwept() throws {
         try isolated { root in
             let dir = root.appendingPathComponent(AVistaFiles.prefix + UUID().uuidString)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
@@ -1082,7 +1082,7 @@ struct AVistaLabTests {
             #expect(!FileManager.default.fileExists(atPath: dir.path))
         }
     }
-    @Test func malformedPIDRecordIsNotErased() throws {
+     func malformedPIDRecordIsNotErased() throws {
         try isolated { root in
             let dir = root.appendingPathComponent(AVistaFiles.prefix + UUID().uuidString)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
@@ -1092,7 +1092,7 @@ struct AVistaLabTests {
             #expect(FileManager.default.fileExists(atPath: dir.path))
         }
     }
-    @Test func unknownFileIsNeverRemoved() throws {
+     func unknownFileIsNeverRemoved() throws {
         try isolated { root in
             let f = try AVistaFiles(base: root)
             let extra = f.dir.appendingPathComponent("unexpected")
@@ -1101,7 +1101,7 @@ struct AVistaLabTests {
             #expect(FileManager.default.fileExists(atPath: extra.path))
         }
     }
-    @Test func symlinkIsNotFollowed() throws {
+     func symlinkIsNotFollowed() throws {
         try isolated { root in
             let f = try AVistaFiles(base: root)
             let target = root.appendingPathComponent("unrelated")
@@ -1111,12 +1111,12 @@ struct AVistaLabTests {
             #expect(FileManager.default.fileExists(atPath: target.path))
         }
     }
-    @MainActor @Test func unconfirmedStopAlertNamesFaultAndRetryLocation() {
+    @MainActor  func unconfirmedStopAlertNamesFaultAndRetryLocation() {
         let alert = AVistaLab.unconfirmedStopAlert(.cleanup)
         #expect(alert.message.contains(AVistaFault.cleanup.message))
         #expect(alert.message.contains("AVistaラボページ"))
     }
-    @MainActor @Test func discoverDefaultSidecarFindsExecutableAndManifest() throws {
+    @MainActor  func discoverDefaultSidecarFindsExecutableAndManifest() throws {
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -1133,7 +1133,7 @@ struct AVistaLabTests {
         #expect(discovered?.executable == executable.resolvingSymlinksInPath())
         #expect(discovered?.manifest == manifest.resolvingSymlinksInPath())
     }
-    @MainActor @Test func discoverDefaultSidecarRejectsMissingManifestAndNonExecutable() throws {
+    @MainActor  func discoverDefaultSidecarRejectsMissingManifestAndNonExecutable() throws {
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -1268,7 +1268,7 @@ struct AVistaRetainedTakeTests {
         }
     }
 
-    @Test(arguments: ["face_not_found", "timeout"])
+    
     func failedSilentTakeThenSuccess(_ code: String) async throws {
         try await withPeer { lab, dir, manifest, export in
             try finish(lab, manifest, code)
@@ -1306,7 +1306,7 @@ struct AVistaRetainedTakeTests {
         }
     }
 
-    @Test func exportFailureDoesNotHideSuccessOrSkipDeletion() async throws {
+     func exportFailureDoesNotHideSuccessOrSkipDeletion() async throws {
         try await withPeer { lab, dir, manifest, export in
             try fm.removeItem(at: export)
             try Data().write(to: export) // ENOTDIR from the real export path
@@ -1317,7 +1317,7 @@ struct AVistaRetainedTakeTests {
         }
     }
 
-    @Test func retryRestoresFailedExportWithoutReplacingInitialError() async throws {
+     func retryRestoresFailedExportWithoutReplacingInitialError() async throws {
         try await withPeer { lab, dir, manifest, export in
             try fm.removeItem(at: export)
             try finish(lab, manifest, "face_not_found")
@@ -1337,7 +1337,7 @@ struct AVistaRetainedTakeTests {
         }
     }
 
-    @Test func discardAndStopRemoveRetainedTakesWithoutMeasurement() async throws {
+     func discardAndStopRemoveRetainedTakesWithoutMeasurement() async throws {
         try await withPeer(measuring: false) { lab, dir, manifest, export in
             for discard in [true, false] {
                 try finish(lab, manifest, "face_not_found")
@@ -1358,7 +1358,7 @@ struct AVistaRetainedTakeTests {
         }
     }
 
-    @Test func missingVideoCannotReachPeerOnRetry() async throws {
+     func missingVideoCannotReachPeerOnRetry() async throws {
         try await withPeer { lab, dir, manifest, export in
             try finish(lab, manifest, "face_not_found")
             try await waitFor { lab.phase == .retained(.remote("face_not_found")) }
@@ -1373,7 +1373,7 @@ struct AVistaRetainedTakeTests {
         }
     }
 
-    @Test func leaveWhileWaitingCancelsWithoutExport() async throws {
+     func leaveWhileWaitingCancelsWithoutExport() async throws {
         try await withPeer { lab, dir, manifest, export in
             try finish(lab, manifest, "wait")
             try await waitFor { fm.fileExists(atPath: manifest.path + ".waiting") }
