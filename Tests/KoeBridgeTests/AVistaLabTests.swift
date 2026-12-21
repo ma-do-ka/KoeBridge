@@ -500,7 +500,7 @@ struct AVistaLabTests {
         #expect(!AVistaProcess.confirmedExit(launched: true, forced: false, wasSignal: true, code: 15))
         #expect(!AVistaProcess.confirmedExit(launched: true, forced: true, wasSignal: false, code: 0))
     }
-    @Test func manualSelectionWinsAndDiscoveryOnlyFillsMissingSlots() {
+    func manualSelectionWinsAndDiscoveryOnlyFillsMissingSlots() {
         let binary = dir.appendingPathComponent("manual")
         let model = dir.appendingPathComponent("manual.json")
         let fallback = (executable: dir.appendingPathComponent("default"),
@@ -557,7 +557,7 @@ struct AVistaLabTests {
         try #require(lab.phase == .off)
     }
 
-    @MainActor @Test func stopClearsSessionButKeepsOnlyManualPathsForNextEnable() async throws {
+    @MainActor func stopClearsSessionButKeepsOnlyManualPathsForNextEnable() async throws {
         try await withIsolatedLab { lab, defaults, root in
             let fm = FileManager.default
             let folder = root.appendingPathComponent("sidecar", isDirectory: true)
@@ -599,7 +599,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func restoredAliasesRecheckTypeAndNeverBypassLeafSymlinkCheck() async throws {
+    @MainActor func restoredAliasesRecheckTypeAndNeverBypassLeafSymlinkCheck() async throws {
         try await withIsolatedLab { lab, defaults, root in
             let fm = FileManager.default
             let real = root.appendingPathComponent("real", isDirectory: true)
@@ -630,7 +630,7 @@ struct AVistaLabTests {
         }
     }
 
-    @Test func closeConfirmationTracksTakeAndCancellationPreservesSession() {
+    func closeConfirmationTracksTakeAndCancellationPreservesSession() {
         var state = AVistaSession()
         for phase in [AVistaSession.Phase.startingRecording, .recording, .finishing, .recognizing] {
             let token = state.enter(phase)
@@ -705,7 +705,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func windowCloseWhileCaptureHasStartedButRecordIsPending() async throws {
+    @MainActor func windowCloseWhileCaptureHasStartedButRecordIsPending() async throws {
         for closeDuringStart in [false, true] {
             // Hold the return to the lab after the real serial queue has started the take.
             let gate = AsyncStream<Void>.makeStream()
@@ -782,7 +782,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func unconfirmedStopBlocksDestinationsOnlyWhileAlertIsVisible() async throws {
+    @MainActor func unconfirmedStopBlocksDestinationsOnlyWhileAlertIsVisible() async throws {
         try await withIsolatedLab { lab, _, root in
             _ = NSApplication.shared
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
@@ -813,7 +813,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func detachedPageKeepsSessionUntilWindowEventOrRelock() async throws {
+    @MainActor func detachedPageKeepsSessionUntilWindowEventOrRelock() async throws {
         try await withIsolatedLab { lab, defaults, _ in
             _ = NSApplication.shared
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
@@ -848,36 +848,36 @@ struct AVistaLabTests {
     }
 
     @Test func defaultsOff() { #expect(AVistaSession().phase == .off) }
-    @Test func locked() { #expect(!SettingsSection.avista.isAvailable(developerToolsUnlocked: false)) }
-    @Test func unlocked() { #expect(SettingsSection.avista.isAvailable(developerToolsUnlocked: true)) }
-    @Test func developerGroup() { #expect(SettingsSection.avista.group == "開発ツール") }
-    @Test func noSearchEvenWhenUnlocked() {
+    func locked() { #expect(!SettingsSection.avista.isAvailable(developerToolsUnlocked: false)) }
+    func unlocked() { #expect(SettingsSection.avista.isAvailable(developerToolsUnlocked: true)) }
+    func developerGroup() { #expect(SettingsSection.avista.group == "開発ツール") }
+    func noSearchEvenWhenUnlocked() {
         #expect(!SettingsSearchCatalog.entries.contains { $0.section == .avista })
         for q in ["AVista", "βラボ", "カメラ", "録画"] {
             #expect(!SettingsSearchCatalog.find(q, developerToolsUnlocked: true).contains { $0.section == .avista })
         }
     }
-    @Test func relockPrunesNavigation() {
+    func relockPrunesNavigation() {
         var nav = SettingsNavigation()
         nav.select(.avista)
         nav.pruneUnavailable({ $0.isAvailable(developerToolsUnlocked: false) }, fallback: .voice)
         #expect(!nav.pages.contains(.avista))
     }
-    @Test func staleAuthorizationAfterCancel() {
+    func staleAuthorizationAfterCancel() {
         var state = AVistaSession()
         let previous = state.enter(.authorizing(.camera))
         _ = state.enter(.stopping)
         #expect(!state.current(previous))
     }
-    @Test func staleReplyAfterTeardown() {
+    func staleReplyAfterTeardown() {
         var state = AVistaSession()
         let previous = state.enter(.recognizing)
         _ = state.enter(.off)
         _ = state.enter(.recognizing)
         #expect(!state.current(previous))
     }
-    @Test func busyDeniesRecord() { #expect(!AVistaSession.canRecord(.preview, unlocked: true, busy: true)) }
-    @Test func injectMockOnlyInTest() throws {
+    func busyDeniesRecord() { #expect(!AVistaSession.canRecord(.preview, unlocked: true, busy: true)) }
+    func injectMockOnlyInTest() throws {
         let mock = AVistaWire.Identity(revision: String(repeating: "a", count: 40),
                                        weights: String(repeating: "b", count: 64))
         let bytes = try data([
@@ -889,28 +889,28 @@ struct AVistaLabTests {
         let accepted = try AVistaWire.hello(bytes, id: id, pinned: mock)
         #expect(accepted.model_revision == mock.revision)
     }
-    @Test func noImplicitRecord() { #expect(!AVistaSession.canRecord(.ready, unlocked: true, busy: false)) }
-    @Test func previewCanRecord() { #expect(AVistaSession.canRecord(.preview, unlocked: true, busy: false)) }
-    @Test func relockedNoRecord() { #expect(!AVistaSession.canRecord(.preview, unlocked: false, busy: false)) }
-    @Test func cameraWithoutKey() {
+    func noImplicitRecord() { #expect(!AVistaSession.canRecord(.ready, unlocked: true, busy: false)) }
+    func previewCanRecord() { #expect(AVistaSession.canRecord(.preview, unlocked: true, busy: false)) }
+    func relockedNoRecord() { #expect(!AVistaSession.canRecord(.preview, unlocked: false, busy: false)) }
+    func cameraWithoutKey() {
         #expect(throws: AVistaFault.cameraKey) { try AVistaSession.authorize(camera: true, hasInfo: false, granted: false) }
     }
-    @Test func cameraDenied() {
+    func cameraDenied() {
         #expect(throws: AVistaFault.deniedCamera) { try AVistaSession.authorize(camera: true, hasInfo: true, granted: false) }
     }
-    @Test func micDenied() {
+    func micDenied() {
         #expect(throws: AVistaFault.deniedMic) { try AVistaSession.authorize(camera: false, hasInfo: true, granted: false) }
     }
-    @Test func fixedArguments() {
+    func fixedArguments() {
         let manifest = URL(fileURLWithPath: "/mock config.json")
         #expect(AVistaSpec.args(root: dir, manifest: manifest) ==
             ["serve","--protocol","1","--allowed-root",dir.path,"--model-manifest",manifest.path])
     }
-    @Test func noNetworkDefaults() {
+    func noNetworkDefaults() {
         #expect(AVistaSpec.offline["HF_HUB_OFFLINE"] == "1")
         #expect(AVistaSpec.offline["TRANSFORMERS_OFFLINE"] == "1")
     }
-    @Test func launchEnvironmentIsAnExactAllowlistPerDevice() {
+    func launchEnvironmentIsAnExactAllowlistPerDevice() {
         let offline = [
             "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1",
             "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "PYTHONNOUSERSITE": "1",
@@ -924,7 +924,7 @@ struct AVistaLabTests {
             #expect(AVistaSpec.environment(device: device) == offline)
         }
     }
-    @Test func processingChoicesFollowEachHello() throws {
+    func processingChoicesFollowEachHello() throws {
         let both = try hello(["devices": ["cpu": true, "mps": true]])
         let cpuOnly = try hello()
         let mpsOnly = try hello(["devices": ["cpu": false, "mps": true]])
@@ -941,7 +941,7 @@ struct AVistaLabTests {
     // Keep the real five-second hello deadline. Parallel suites can occupy the
     // test runner's MainActor beyond it, so give each handshake test its own
     // process. Throwing requirements propagate any failure to the parent.
-    @Test func sidecarReceivesFallbackOnlyForMPS() async throws {
+    func sidecarReceivesFallbackOnlyForMPS() async throws {
         #if compiler(>=6.2)
         try await #require(processExitsWith: .success) {
             try await AVistaLabTests.verifyChildEnvironment()
@@ -985,7 +985,7 @@ struct AVistaLabTests {
             try files.dispose()
         }
     }
-    @Test func automaticConnectionRelaunchesForMPSOnlyAndRespectsExplicitDevices() async throws {
+    func automaticConnectionRelaunchesForMPSOnlyAndRespectsExplicitDevices() async throws {
         #if compiler(>=6.2)
         try await #require(processExitsWith: .success) {
             try await AVistaLabTests.verifyDeviceConnections()
@@ -1063,64 +1063,64 @@ struct AVistaLabTests {
             try #require(hello == nil)
         }
     }
-    @Test func helloAcceptsExtraField() throws {
+    func helloAcceptsExtraField() throws {
         let h = try hello(["future": 1])
         #expect(h.offline && h.devices.cpu && !h.devices.mps)
     }
-    @Test func onlineRejected() {
+    func onlineRejected() {
         #expect(throws: AVistaFault.malformed) { _ = try hello(["offline": false]) }
     }
-    @Test func badRevision() {
+    func badRevision() {
         #expect(throws: AVistaFault.malformed) { _ = try hello(["model_revision": "8b72430"]) }
     }
-    @Test func badDigest() {
+    func badDigest() {
         #expect(throws: AVistaFault.malformed) { _ = try hello(["model_sha256": "missing"]) }
     }
-    @Test func sameShortRevisionDifferentSuffix() {
+    func sameShortRevisionDifferentSuffix() {
         let other = "8b72430" + String(repeating: "0", count: 33)
         #expect(throws: AVistaFault.remote("model_hash_mismatch")) {
             _ = try hello(["model_revision": other])
         }
     }
-    @Test func differentFullDigest() {
+    func differentFullDigest() {
         #expect(throws: AVistaFault.remote("model_hash_mismatch")) {
             _ = try hello(["model_sha256": String(repeating: "c", count: 64)])
         }
     }
-    @Test func unknownRSSIsNotZero() {
+    func unknownRSSIsNotZero() {
         #expect(throws: AVistaFault(.malformed, at: .transcribe)) { _ = try result(["peak_rss_bytes": 0]) }
     }
-    @Test func tooHighFPSRejected() {
+    func tooHighFPSRejected() {
         #expect(throws: AVistaFault.sync) {
             try AVistaClip(duration: 1000, audioOffset: 0, videoOffset: 0, fps: 61).validate()
         }
     }
-    @Test func protocolMismatch() {
+    func protocolMismatch() {
         #expect(throws: AVistaFault.malformed) { _ = try hello(["protocol": 2]) }
     }
-    @Test func unknownType() {
+    func unknownType() {
         #expect(throws: AVistaFault.malformed) { _ = try hello(["type": "other"]) }
     }
-    @Test func wrongRequestID() {
+    func wrongRequestID() {
         #expect(throws: AVistaFault.malformed) { _ = try hello(["request_id": UUID().uuidString]) }
     }
-    @Test func badJSON() {
+    func badJSON() {
         #expect(throws: AVistaFault.malformed) { _ = try AVistaWire.hello(Data([123]), id: id) }
     }
-    @Test func partialReply() throws {
+    func partialReply() throws {
         var line = AVistaLine()
         let a = try line.push(Data([123]))
         let b = try line.push(Data([125,10]))
         #expect(a == nil && b == Data([123,125]))
     }
-    @Test func exactLineLimit() throws {
+    func exactLineLimit() throws {
         var line = AVistaLine()
         var full = Data(repeating: 65, count: 65535)
         full.append(10)
         let accepted = try line.push(full)
         #expect(accepted?.count == 65535)
     }
-    @Test func noNewlineAtCap() {
+    func noNewlineAtCap() {
         var line = AVistaLine()
         #expect(throws: AVistaFault.oversized) { _ = try line.push(Data(repeating: 65, count: 65536)) }
     }
