@@ -282,7 +282,7 @@ final class AVistaLab: ObservableObject {
     init(defaults: UserDefaults = .standard, sidecarRoot: URL, temporaryDirectory: URL,
          unlocked: @escaping () -> Bool,
          measurementFolder: @escaping () throws -> URL = AVistaMeasurement.folder,
-         record: @escaping (String) -> Void,
+         record: @escaping (String) -> Void = { DiagnosticLog.record($0) },
          operations: CaptureOperations = CaptureOperations()) {
         self.defaults = defaults
         self.sidecarRoot = sidecarRoot
@@ -338,9 +338,11 @@ final class AVistaLab: ObservableObject {
         case .authorizing(.camera): trace.enter(.previewSetup)
         case .authorizing(.microphone): trace.enter(.recordSetup)
         case .preview: trace.enter(.preview)
+        case .startingRecording: trace.enter(.recordSetup)
         case .recording: trace.enter(.record)
         case .finishing: trace.enter(.finish)
         case .recognizing: trace.enter(.transcribe)
+        case .retained: trace.enter(.transcribe)
         case .result: trace.enter(.result)
         case .stopping: trace.enter(.stop)
         case .failure: trace.enter(.failure)
@@ -619,6 +621,7 @@ final class AVistaLab: ObservableObject {
     }
 
     private func recognize(_ info: AVistaClip, in files: AVistaFiles, firstAttempt: Bool) {
+        trace.enter(.transcribe)
         let token = state.enter(.recognizing)
         Task {
             let takeDevice = device
@@ -647,6 +650,7 @@ final class AVistaLab: ObservableObject {
             measure(outcome, clip: info, files: files, firstAttempt: firstAttempt)
             switch outcome {
             case .success(let answer):
+                trace.enter(.cleanup)
                 do { try files.clear() } catch { stop(.cleanup); return }
                 pendingMeasurement = nil
                 result = answer
@@ -675,6 +679,7 @@ final class AVistaLab: ObservableObject {
     private func measure(_ outcome: Result<AVistaResult, AVistaFault>, clip: AVistaClip,
                          files: AVistaFiles, firstAttempt: Bool) {
         guard measurementMode else { return }
+        trace.enter(.measurement)
         if firstAttempt {
             let timestamp = Date().ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true))
             pendingMeasurement = .make(takeID: UUID(), clip: clip, outcome: outcome, exportedAt: timestamp)
@@ -756,7 +761,7 @@ final class AVistaLab: ObservableObject {
             }
             releaseLease()
             do { try await closeChild() }
-            catch { finishStop(error as? AVistaFault ?? .processDied, confirmed: false); return }
+            catch { finishStop(failure, stopFault: error as? AVistaFault ?? .processDied); return }
             do {
                 trace.enter(.cleanup)
                 try files?.dispose()
