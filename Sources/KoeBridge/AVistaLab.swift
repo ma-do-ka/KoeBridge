@@ -237,7 +237,6 @@ final class AVistaLab: ObservableObject {
                   measurementFolder: AVistaMeasurement.folder,
                   operations: operations)
     }
-    }
 
     private enum AfterProbe {
         case choose(AVistaHello.Devices)

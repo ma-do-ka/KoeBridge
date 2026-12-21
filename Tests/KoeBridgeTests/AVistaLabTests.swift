@@ -1377,7 +1377,7 @@ struct AVistaRetainedTakeTests {
         try await withPeer { lab, dir, manifest, export in
             try finish(lab, manifest, "wait")
             try await waitFor { fm.fileExists(atPath: manifest.path + ".waiting") }
-            lab.leave()
+            lab.stopIfActive()
             try await waitFor { lab.phase == .off }
             #expect(!fm.fileExists(atPath: dir.path))
             #expect(lab.result == nil && lab.clip == nil)
