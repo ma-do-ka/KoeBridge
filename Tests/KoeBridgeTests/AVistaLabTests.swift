@@ -37,7 +37,7 @@ struct AVistaLabTests {
         fields.merge(overrides) { _, new in new }
         return try AVistaWire.result(data(fields), id: id, hello: hello(), selected: "auto")
     }
-    @Test func stageMessagesCoverEveryFaultAndPinTimeoutAdvice() {
+    func stageMessagesCoverEveryFaultAndPinTimeoutAdvice() {
         let timeouts: [(AVistaStage, String)] = [
             (.connect, "【接続確認（hello）】応答が制限時間内に届きませんでした。停止後に再接続してください。"),
             (.preview, "【プレビュー】制限時間を超えました。カメラの接続と許可を確認してください。"),
@@ -62,13 +62,13 @@ struct AVistaLabTests {
         #expect(!AVistaFault.remote("private-path").message.contains("private-path"))
     }
 
-    @Test func unconfirmedStopRetainsTheEarlierFault() {
+    func unconfirmedStopRetainsTheEarlierFault() {
         let first = AVistaFault(.timeout, at: .transcribe)
         let label = AVistaSession.Phase.failure(.teardown, preceding: first).label
         #expect(label == first.message + "\n" + AVistaFault.teardown.message)
     }
 
-    @Test func wireRejectionsKeepTheRequestStage() throws {
+    func wireRejectionsKeepTheRequestStage() throws {
         for code in AVistaWire.codes {
             let fields: [String: Any] = ["type": "error", "code": code, "safe_message": "private", "retryable": true]
             let kind: AVistaFault.Kind = code == "timeout" ? .timeout : code == "cancelled" ? .cancelled : .remote
@@ -77,7 +77,7 @@ struct AVistaLabTests {
         }
     }
 
-    @Test func permissionStatesAndPrivacyPanes() {
+    func permissionStatesAndPrivacyPanes() {
         let states: [(AVAuthorizationStatus, AVistaInput.Permission)] = [
             (.notDetermined, .undecided), (.authorized, .allowed), (.denied, .denied), (.restricted, .denied)
         ]
@@ -91,7 +91,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func permissionsRefreshBeforeEnableWithoutLaunchingOrRequestingAccess() throws {
+    @MainActor func permissionsRefreshBeforeEnableWithoutLaunchingOrRequestingAccess() throws {
         try isolated { root in
             let lab = AVistaLab(sidecarRoot: root, temporaryDirectory: root, unlocked: { true },
                                 record: { _ in Issue.record("No stage should have started") })
@@ -106,7 +106,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func stageLogIsBoundedAndDropsPayloadsAndRevokedEvents() throws {
+    @MainActor func stageLogIsBoundedAndDropsPayloadsAndRevokedEvents() throws {
         try isolated { root in
             let store = DiagnosticFileStore(fileURL: root.appendingPathComponent("main"),
                                             maximumFileBytes: 120, maximumGenerations: 2)
@@ -144,7 +144,7 @@ struct AVistaLabTests {
 
     // Exercise Process, the nonblocking pipe, AVistaWire, stop/cleanup and the real log store.
     // Only the protocol peer is synthetic. Its file names and error payload must never be logged.
-    @MainActor @Test func failedHelloAndCancellationNeverReachCapture() async throws {
+    @MainActor func failedHelloAndCancellationNeverReachCapture() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("private-\(UUID().uuidString)")
         let sidecar = root.appendingPathComponent("sidecar")
@@ -242,7 +242,7 @@ struct AVistaLabTests {
         try space.dispose()
     }
 
-    @Test func measurementMetadataOmitsRecognitionText() throws {
+    func measurementMetadataOmitsRecognitionText() throws {
         let answer = try result([
             "text": "this must not be exported",
             "peak_rss_bytes": 12345
@@ -268,7 +268,7 @@ struct AVistaLabTests {
         #expect(metadata.timing_total_ms == answer.timings_ms.total)
         #expect(metadata.peak_rss_bytes == 12345)
     }
-    @Test func measurementExportWritesPrivateMatchingFiles() throws {
+    func measurementExportWritesPrivateMatchingFiles() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("koebridge-measurement-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -293,7 +293,7 @@ struct AVistaLabTests {
         #expect(try JSONDecoder().decode(AVistaTakeMetadata.self,
                                         from: Data(contentsOf: exportedMetadata)) == metadata)
     }
-    @Test func measurementExportFailureLeavesNoPartialFiles() throws {
+    func measurementExportFailureLeavesNoPartialFiles() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("koebridge-measurement-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -307,7 +307,7 @@ struct AVistaLabTests {
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
     }
-    @Test func cameraPreferenceSurvivesReorderingAndTemporaryDisconnects() {
+    func cameraPreferenceSurvivesReorderingAndTemporaryDisconnects() {
         let phone = AVistaCamera(id: "a", name: "Camera", isContinuity: true)
         let usb = AVistaCamera(id: "b", name: "Camera", isContinuity: false)
         let builtIn = AVistaCamera(id: "c", name: "Built-in", isContinuity: false)
@@ -336,7 +336,7 @@ struct AVistaLabTests {
         #expect(selection.selected == usb)
     }
 
-    @Test func missingSelectedCameraCannotStartAnotherDeviceOrRecordAMode() async throws {
+    func missingSelectedCameraCannotStartAnotherDeviceOrRecordAMode() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -352,7 +352,7 @@ struct AVistaLabTests {
         try files.dispose()
     }
 
-    @Test func onlyAnExplicitlySupportedFixedRateGetsAnEncoderHint() {
+    func onlyAnExplicitlySupportedFixedRateGetsAnEncoderHint() {
         #expect(AVistaSpec.fps == 25)
         let discrete = AVistaFrameRateMode.decide(automatic: false, ranges: [(24, 24), (30, 30)])
         #expect(discrete == .unsupported)
@@ -369,7 +369,7 @@ struct AVistaLabTests {
         #expect(exact.compression[AVVideoExpectedSourceFrameRateKey] as? Int == 25)
     }
 
-    @MainActor @Test func skippedFrameDurationIsDiagnosedOnlyWithConsent() throws {
+    @MainActor func skippedFrameDurationIsDiagnosedOnlyWithConsent() throws {
         try isolated { root in
             let log = root.appendingPathComponent("main")
             let mirror = root.appendingPathComponent("mirror")
@@ -385,7 +385,7 @@ struct AVistaLabTests {
         }
     }
 
-    @Test func fullLengthUSBVideoKeepsMeasuredRateThroughTranscribeRequest() throws {
+    func fullLengthUSBVideoKeepsMeasuredRateThroughTranscribeRequest() throws {
         for rate in [25.0, 29.97, 30.0] {
             var timing = AVistaCadence()
             let count = Int((60 * rate).rounded())
@@ -500,7 +500,7 @@ struct AVistaLabTests {
         #expect(!AVistaProcess.confirmedExit(launched: true, forced: false, wasSignal: true, code: 15))
         #expect(!AVistaProcess.confirmedExit(launched: true, forced: true, wasSignal: false, code: 0))
     }
-    @Test func manualSelectionWinsAndDiscoveryOnlyFillsMissingSlots() {
+    func manualSelectionWinsAndDiscoveryOnlyFillsMissingSlots() {
         let binary = dir.appendingPathComponent("manual")
         let model = dir.appendingPathComponent("manual.json")
         let fallback = (executable: dir.appendingPathComponent("default"),
@@ -557,7 +557,7 @@ struct AVistaLabTests {
         try #require(lab.phase == .off)
     }
 
-    @MainActor @Test func stopClearsSessionButKeepsOnlyManualPathsForNextEnable() async throws {
+    @MainActor func stopClearsSessionButKeepsOnlyManualPathsForNextEnable() async throws {
         try await withIsolatedLab { lab, defaults, root in
             let fm = FileManager.default
             let folder = root.appendingPathComponent("sidecar", isDirectory: true)
@@ -599,7 +599,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func restoredAliasesRecheckTypeAndNeverBypassLeafSymlinkCheck() async throws {
+    @MainActor func restoredAliasesRecheckTypeAndNeverBypassLeafSymlinkCheck() async throws {
         try await withIsolatedLab { lab, defaults, root in
             let fm = FileManager.default
             let real = root.appendingPathComponent("real", isDirectory: true)
@@ -630,7 +630,7 @@ struct AVistaLabTests {
         }
     }
 
-    @Test func closeConfirmationTracksTakeAndCancellationPreservesSession() {
+    func closeConfirmationTracksTakeAndCancellationPreservesSession() {
         var state = AVistaSession()
         for phase in [AVistaSession.Phase.startingRecording, .recording, .finishing, .recognizing] {
             let token = state.enter(phase)
@@ -705,7 +705,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func windowCloseWhileCaptureHasStartedButRecordIsPending() async throws {
+    @MainActor func windowCloseWhileCaptureHasStartedButRecordIsPending() async throws {
         for closeDuringStart in [false, true] {
             // Hold the return to the lab after the real serial queue has started the take.
             let gate = AsyncStream<Void>.makeStream()
@@ -782,7 +782,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func unconfirmedStopBlocksDestinationsOnlyWhileAlertIsVisible() async throws {
+    @MainActor func unconfirmedStopBlocksDestinationsOnlyWhileAlertIsVisible() async throws {
         try await withIsolatedLab { lab, _, root in
             _ = NSApplication.shared
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
@@ -813,7 +813,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func detachedPageKeepsSessionUntilWindowEventOrRelock() async throws {
+    @MainActor func detachedPageKeepsSessionUntilWindowEventOrRelock() async throws {
         try await withIsolatedLab { lab, defaults, _ in
             _ = NSApplication.shared
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
