@@ -60,7 +60,7 @@ final class AVistaProcess {
             try AVistaFiles.recordPID(task.processIdentifier, in: root)
         } catch {
             forceStop()
-            throw (error as? AVistaFault)?.at(.connect) ?? AVistaFault.processDied
+            throw error as? AVistaFault ?? .processDied
         }
         let id = UUID()
         let data = try await exchange(AVistaWire.request("hello", id: id, dir: root), stage: .connect, ms: helloMS)
