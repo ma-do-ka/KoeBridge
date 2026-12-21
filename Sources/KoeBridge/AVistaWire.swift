@@ -207,6 +207,10 @@ struct AVistaHello: Decodable {
     let max_duration_ms: Int
     struct Devices: Decodable {
         let cpu, mps: Bool
+        // The current engine resolves "auto" to CPU, even when MPS is available.
+        var choices: [String] {
+            (cpu ? ["auto", "cpu"] : []) + (mps ? ["mps"] : [])
+        }
         func accepts(_ choice: String) -> Bool {
             switch choice {
             case "cpu": return cpu
