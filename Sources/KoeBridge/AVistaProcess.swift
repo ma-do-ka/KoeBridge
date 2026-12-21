@@ -7,32 +7,23 @@ import Darwin
 final class AVistaProcess {
     private let task = Process(), input = Pipe(), output = Pipe()
     private let root: URL
-    let launchDevice: String
     private var stopping = false, outstanding = false, launched = false, forced = false
-    private var tree: AVistaProcessTree?
-    private var cleanup: Task<Void, Error>?
     private var mediaHandedOff = false
     var onExit: (() -> Void)?
-    init(root: URL, device: String = "auto") {
-        self.root = root
-        launchDevice = device
-    }
-
-    var isRunning: Bool { task.isRunning && !stopping }
+    init(root: URL) { self.root = root }
 
     private static func regular(_ file: URL) -> Bool {
         var st = stat()
         return file.isFileURL && file.path.hasPrefix("/") &&
             lstat(file.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG
     }
-    func start(executable: URL, manifest: URL, helloMS: Int = AVistaSpec.helloMS,
-               beforeFirstRead: (@MainActor (Process) async -> Void)? = nil) async throws -> AVistaHello {
+    func start(executable: URL, manifest: URL, helloMS: Int = AVistaSpec.helloMS) async throws -> AVistaHello {
         guard Self.regular(executable), Self.regular(manifest),
               FileManager.default.isExecutableFile(atPath: executable.path),
               FileManager.default.isReadableFile(atPath: manifest.path) else { throw AVistaFault.badFile }
         task.executableURL = executable
         task.arguments = AVistaSpec.args(root: root, manifest: manifest)
-        task.environment = AVistaSpec.environment(device: launchDevice)
+        task.environment = AVistaSpec.offline
         task.currentDirectoryURL = root
         task.standardInput = input
         task.standardOutput = output
@@ -50,17 +41,10 @@ final class AVistaProcess {
         do {
             try task.run()
             launched = true
-            if let beforeFirstRead { await beforeFirstRead(task) }
-            guard let row = try AVistaProcessTree.read(task.processIdentifier),
-                  row.parent == getpid(), task.isRunning else { throw AVistaFault.processDied }
-            tree = AVistaProcessTree(root: row)
-            // Foundation does not guarantee a private group. Require a leader
-            // before giving out media so we can detect even an unseen orphan.
-            guard row.group == row.id.pid else { throw AVistaFault.teardown }
             try AVistaFiles.recordPID(task.processIdentifier, in: root)
         } catch {
             forceStop()
-            throw error as? AVistaFault ?? .processDied
+            throw (error as? AVistaFault)?.at(.connect) ?? AVistaFault.processDied
         }
         let id = UUID()
         let data = try await exchange(AVistaWire.request("hello", id: id, dir: root), stage: .connect, ms: helloMS)
@@ -72,7 +56,7 @@ final class AVistaProcess {
             let id = UUID()
             let line = try AVistaWire.request("transcribe", id: id, dir: root, clip: clip, device: device)
             mediaHandedOff = true
-            let data = try await exchange(line, stage: .transcribe, ms: clip.deadlineMS)
+            let data = try await exchange(line, stage: .transcribe, ms: AVistaSpec.deadlineMS)
             return try AVistaWire.requireLive(
                 AVistaWire.result(data, id: id, hello: hello, selected: device), alive: task.isRunning)
         } catch let fault as AVistaFault {
@@ -94,22 +78,14 @@ final class AVistaProcess {
         let fd = output.fileHandleForReading.fileDescriptor
         var bytes = [UInt8](repeating: 0, count: 8192)
         var line = AVistaLine()
-        var nextScan = ContinuousClock.now
         while !stopping {
-            if ContinuousClock.now >= nextScan {
-                try? tree?.refresh()
-                nextScan = .now.advanced(by: .milliseconds(100))
-            }
             if ContinuousClock.now >= due {
                 // Caller immediately enters stop(), which gives the sidecar its bounded cleanup grace.
                 throw AVistaFault(.timeout, at: stage)
             }
             let n = bytes.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
             if n > 0 {
-                if let reply = try line.push(Data(bytes.prefix(n))) {
-                    try? tree?.refresh()
-                    return reply
-                }
+                if let reply = try line.push(Data(bytes.prefix(n))) { return reply }
             } else if n == 0 || !task.isRunning {
                 throw line.buffer.isEmpty ? AVistaFault.processDied : AVistaFault.malformed
             } else if errno != EAGAIN && errno != EINTR {
@@ -120,89 +96,38 @@ final class AVistaProcess {
         }
         throw AVistaFault(.cancelled, at: stage)
     }
-    // Also used for setup failures before PID registration. The owner
-    // still awaits stop() before releasing the directory lease.
     private func forceStop() {
-        guard task.isRunning else { return }
-        try? tree?.refresh()
-        if tree?.signalRoot(SIGKILL) == true { forced = true }
+        if task.isRunning {
+            forced = true
+            _ = Darwin.kill(task.processIdentifier, SIGKILL)
+        }
     }
     /// Approved A2 exit protocol: successful native-child settlement, not merely parent death.
     static func confirmedExit(launched: Bool, forced: Bool, wasSignal: Bool, code: Int32) -> Bool {
         !launched || (!forced && !wasSignal && [0, 124, 143, 129].contains(code))
     }
     func stop() async throws {
-        if let cleanup { return try await cleanup.value }
         stopping = true
         task.terminationHandler = nil
-        // Caller cancellation must not collapse the grace periods into a kill.
-        let work = Task { try await finishStop() }
-        cleanup = work
-        defer { cleanup = nil }
-        try await work.value
-    }
-
-    private func waitForRoot(ticks: Int) async {
-        for _ in 0..<ticks {
-            try? tree?.refresh()
-            if !task.isRunning { return }
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-    }
-
-    private func stopDescendants() async -> Bool {
-        // If the child exited before identification, its group is unknown.
-        guard var tree else { return false }
-        defer { self.tree = tree }
-        for (number, ticks) in [(SIGTERM, 48), (SIGKILL, 40)] {
-            var sent = Set<AVistaProcessTree.Identity>()
-            for _ in 0..<ticks {
-                // A failed scan may still have found verified children. Retain
-                // and stop those, but require a successful scan to confirm.
-                let complete = (try? tree.refresh()) != nil
-                if complete, tree.settled(directRunning: task.isRunning) { return true }
-                for child in tree.descendants where !sent.contains(child) {
-                    if AVistaProcessTree.signal(child, number) { sent.insert(child) }
-                }
-                try? await Task.sleep(for: .milliseconds(25))
-            }
-        }
-        return (try? tree.refresh()) != nil && tree.settled(directRunning: task.isRunning)
-    }
-
-    private func finishStop() async throws {
-        defer { try? output.fileHandleForReading.close() }
-        guard launched else {
+        if task.isRunning && !outstanding {
+            if let line = try? AVistaWire.request("shutdown", id: UUID(), dir: root) { try? send(line) }
             try? input.fileHandleForWriting.close()
-            return
+            for _ in 0..<12 where task.isRunning { try? await Task.sleep(for: .milliseconds(25)) }
         }
-        if tree == nil, task.isRunning, let row = try? AVistaProcessTree.read(task.processIdentifier),
-           row.parent == getpid(), task.isRunning {
-            tree = AVistaProcessTree(root: row)
+        if task.isRunning {
+            // A's SIGTERM path can first reap its owned native children. No group kill:
+            // Foundation.Process does not promise a private group.
+            _ = Darwin.kill(task.processIdentifier, SIGTERM)
+            for _ in 0..<48 where task.isRunning { try? await Task.sleep(for: .milliseconds(25)) }
         }
-        try? tree?.refresh()
-        if !outstanding {
-            if task.isRunning, let line = try? AVistaWire.request("shutdown", id: UUID(), dir: root) {
-                try? send(line)
-            }
-            try? input.fileHandleForWriting.close()
-            await waitForRoot(ticks: 12)
-        }
-        if task.isRunning, tree != nil {
-            tree?.signalRoot(SIGTERM)
-            await waitForRoot(ticks: 48)
-            if task.isRunning {
-                forceStop()
-                await waitForRoot(ticks: 40)
-            }
-        }
-        let settled = await stopDescendants()
+        forceStop()
+        for _ in 0..<40 where task.isRunning { try? await Task.sleep(for: .milliseconds(25)) }
+        try? output.fileHandleForReading.close()
         try? input.fileHandleForWriting.close()
         guard !task.isRunning else { throw AVistaFault(.processDied, at: .stop) }
         // If we had to kill A outright (or it crashed by signal), an exited PID alone
         // does not prove descendants no longer hold media. Preserve files and fail closed.
-        guard settled else { throw AVistaFault.teardown }
-        if mediaHandedOff {
+        if launched, mediaHandedOff {
             guard Self.confirmedExit(launched: true, forced: forced,
                                      wasSignal: task.terminationReason != .exit, code: task.terminationStatus)
             else { throw AVistaFault.teardown }
