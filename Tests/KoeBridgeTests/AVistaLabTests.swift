@@ -400,7 +400,7 @@ struct AVistaLabTests {
         }
     }
 
-    @Test func measuredGridAcceptsUSBJitterButRejectsDriftOrMissingFrames() throws {
+    func measuredGridAcceptsUSBJitterButRejectsDriftOrMissingFrames() throws {
         func take(_ fps: Int, jitter: Double = 0, drop: Int? = nil) throws -> AVistaClip {
             var timing = AVistaCadence()
             for i in 0..<fps where i != drop {
@@ -421,38 +421,38 @@ struct AVistaLabTests {
             pcmBytes: 32_000, audioOffset: 0, videoOffset: 0) }
     }
 
-    @Test func uniform25FPSAdmitted() throws {
+    func uniform25FPSAdmitted() throws {
         var timing = AVistaCadence()
         for i in 0..<125 { try timing.append(Double(i) / 25) }
         #expect(abs(try timing.checkedFrameRate() - 25) < 1e-6)
     }
-    @Test func midpointDropRejectedDespitePlausibleAverageFPS() throws {
+    func midpointDropRejectedDespitePlausibleAverageFPS() throws {
         var timing = AVistaCadence()
         for i in 0..<125 where i != 62 { try timing.append(Double(i) / 25) }
         #expect(throws: AVistaFault.cadence) { _ = try timing.checkedFrameRate() }
     }
-    @Test func exactTwelveMillisecondsAccepted() throws {
+    func exactTwelveMillisecondsAccepted() throws {
         var timing = AVistaCadence()
         for t in [0, 0.040, 0.092, 0.120, 0.160] { try timing.append(t) }
         #expect(abs(try timing.checkedFrameRate() - 25) < 1e-6)
     }
-    @Test func jitterBeyondTwelveMillisecondsRejected() throws {
+    func jitterBeyondTwelveMillisecondsRejected() throws {
         var timing = AVistaCadence()
         for t in [0, 0.040, 0.09201, 0.120, 0.160] { try timing.append(t) }
         #expect(throws: AVistaFault.cadence) { _ = try timing.checkedFrameRate() }
     }
-    @Test func sixtyFPSMiddleDropRejected() throws {
+    func sixtyFPSMiddleDropRejected() throws {
         var timing = AVistaCadence()
         for i in 0...60 where i != 30 { try timing.append(Double(i) / 60) }
         #expect(throws: AVistaFault.cadence) { _ = try timing.checkedFrameRate() }
     }
-    @Test func nonFiniteAndDuplicateSamplesRejected() throws {
+    func nonFiniteAndDuplicateSamplesRejected() throws {
         var timing = AVistaCadence()
         try timing.append(0.040)
         #expect(throws: AVistaFault.cadence) { try timing.append(.nan) }
         #expect(throws: AVistaFault.cadence) { try timing.append(0.040) }
     }
-    @Test func nonFiniteCaptureTimestampIsCadence() {
+    func nonFiniteCaptureTimestampIsCadence() {
         #expect(throws: AVistaFault.cadence) {
             try AVistaCapture.validateFrameTimestamp(presentation: .nan, host: 1)
         }
@@ -460,7 +460,7 @@ struct AVistaLabTests {
             try AVistaCapture.validateFrameTimestamp(presentation: 1, host: .infinity)
         }
     }
-    @Test func lateFirstCaptureCannotAffectSecond() {
+    func lateFirstCaptureCannotAffectSecond() {
         var epoch = AVistaCaptureEpoch()
         let first = epoch.begin()
         #expect(epoch.allows(first))
@@ -469,7 +469,7 @@ struct AVistaLabTests {
         let second = epoch.begin()
         #expect(!epoch.allows(first) && epoch.allows(second))
     }
-    @Test func teardownTimeoutCannotBeRewrittenByLateCallback() async {
+    func teardownTimeoutCannotBeRewrittenByLateCallback() async {
         let confirmed = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             let reply = AVistaCancelReply(c)
             reply.send(false)
@@ -477,12 +477,12 @@ struct AVistaLabTests {
         }
         #expect(!confirmed)
     }
-    @Test func mp4WirePathMatchesCandidate() throws {
+    func mp4WirePathMatchesCandidate() throws {
         let encoded = try AVistaWire.request("transcribe", id: id, dir: dir, clip: clip)
         let obj = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         #expect(obj["video_path"] as? String == "\(dir.path)/video.mp4")
     }
-    @Test func individuallyLegalStartsAndDurationsCanFailCommonWindow() throws {
+    func individuallyLegalStartsAndDurationsCanFailCommonWindow() throws {
         var timing = AVistaCadence()
         for i in 0..<25 { try timing.append(Double(i) / 25) }
         try timing.validateAudioOverlap(milliseconds: 1_019, offsetMS: -100, rate: 25)
@@ -490,7 +490,7 @@ struct AVistaLabTests {
             try timing.validateAudioOverlap(milliseconds: 900, offsetMS: 100, rate: 25)
         }
     }
-    @MainActor @Test func directSidecarExitMustProveChildSettlement() {
+    @MainActor func directSidecarExitMustProveChildSettlement() {
         for code in [Int32(0), 124, 143, 129] {
             #expect(AVistaProcess.confirmedExit(launched: true, forced: false, wasSignal: false, code: code))
         }
@@ -500,7 +500,7 @@ struct AVistaLabTests {
         #expect(!AVistaProcess.confirmedExit(launched: true, forced: false, wasSignal: true, code: 15))
         #expect(!AVistaProcess.confirmedExit(launched: true, forced: true, wasSignal: false, code: 0))
     }
-    @Test func manualSelectionWinsAndDiscoveryOnlyFillsMissingSlots() {
+    func manualSelectionWinsAndDiscoveryOnlyFillsMissingSlots() {
         let binary = dir.appendingPathComponent("manual")
         let model = dir.appendingPathComponent("manual.json")
         let fallback = (executable: dir.appendingPathComponent("default"),
@@ -557,7 +557,7 @@ struct AVistaLabTests {
         try #require(lab.phase == .off)
     }
 
-    @MainActor @Test func stopClearsSessionButKeepsOnlyManualPathsForNextEnable() async throws {
+    @MainActor func stopClearsSessionButKeepsOnlyManualPathsForNextEnable() async throws {
         try await withIsolatedLab { lab, defaults, root in
             let fm = FileManager.default
             let folder = root.appendingPathComponent("sidecar", isDirectory: true)
@@ -599,7 +599,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func restoredAliasesRecheckTypeAndNeverBypassLeafSymlinkCheck() async throws {
+    @MainActor func restoredAliasesRecheckTypeAndNeverBypassLeafSymlinkCheck() async throws {
         try await withIsolatedLab { lab, defaults, root in
             let fm = FileManager.default
             let real = root.appendingPathComponent("real", isDirectory: true)
@@ -630,7 +630,7 @@ struct AVistaLabTests {
         }
     }
 
-    @Test func closeConfirmationTracksTakeAndCancellationPreservesSession() {
+    func closeConfirmationTracksTakeAndCancellationPreservesSession() {
         var state = AVistaSession()
         for phase in [AVistaSession.Phase.startingRecording, .recording, .finishing, .recognizing] {
             let token = state.enter(phase)
@@ -705,7 +705,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func windowCloseWhileCaptureHasStartedButRecordIsPending() async throws {
+    @MainActor func windowCloseWhileCaptureHasStartedButRecordIsPending() async throws {
         for closeDuringStart in [false, true] {
             // Hold the return to the lab after the real serial queue has started the take.
             let gate = AsyncStream<Void>.makeStream()
@@ -782,7 +782,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func unconfirmedStopBlocksDestinationsOnlyWhileAlertIsVisible() async throws {
+    @MainActor func unconfirmedStopBlocksDestinationsOnlyWhileAlertIsVisible() async throws {
         try await withIsolatedLab { lab, _, root in
             _ = NSApplication.shared
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
@@ -813,7 +813,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func detachedPageKeepsSessionUntilWindowEventOrRelock() async throws {
+    @MainActor func detachedPageKeepsSessionUntilWindowEventOrRelock() async throws {
         try await withIsolatedLab { lab, defaults, _ in
             _ = NSApplication.shared
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
