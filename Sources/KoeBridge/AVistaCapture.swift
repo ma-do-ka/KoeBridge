@@ -165,15 +165,22 @@ final class AVistaCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         audio.setSampleBufferDelegate(self, queue: queue)
         session.addOutput(audio)
     }
+    private func prepareRecordingInputs() throws {
+        guard session.isRunning else { throw AVistaFault.detached }
+        try files.reserveSpace()
+        try attachAudio()
+        guard let camera, camera.isConnected else { throw AVistaFault.detached }
+        frameRateMode = try AVistaFrameRateMode.configure(camera)
+    }
     func record() async throws {
+        try await record(prepareInputs: prepareRecordingInputs)
+    }
+    func record(prepareInputs: @escaping () throws -> Void) async throws {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             queue.async { [self] in
                 do {
-                    guard !closed, session.isRunning, !recording else { throw AVistaFault.detached }
-                    try files.reserveSpace()
-                    try attachAudio()
-                    guard let camera, camera.isConnected else { throw AVistaFault.detached }
-                    frameRateMode = try AVistaFrameRateMode.configure(camera)
+                    guard !closed, !recording else { throw AVistaFault.detached }
+                    try prepareInputs()
                     start = CMClockGetTime(CMClockGetHostTimeClock()).seconds
                     recording = true
                     let stop = DispatchWorkItem { [weak self] in self?.limitReached() }

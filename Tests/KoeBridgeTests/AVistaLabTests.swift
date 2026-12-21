@@ -1,4 +1,6 @@
 #if os(macOS)
+import AppKit
+import SwiftUI
 import Foundation
 import AVFoundation
 import Darwin
@@ -293,6 +295,353 @@ struct AVistaLabTests {
         #expect(!AVistaProcess.confirmedExit(launched: true, forced: false, wasSignal: true, code: 15))
         #expect(!AVistaProcess.confirmedExit(launched: true, forced: true, wasSignal: false, code: 0))
     }
+    @Test func manualSelectionWinsAndDiscoveryOnlyFillsMissingSlots() {
+        let binary = dir.appendingPathComponent("manual")
+        let model = dir.appendingPathComponent("manual.json")
+        let fallback = (executable: dir.appendingPathComponent("default"),
+                        manifest: dir.appendingPathComponent("default.json"))
+        let both = AVistaSelection.resolve(executable: binary, manifest: model) {
+            Issue.record("A complete manual selection must skip discovery")
+            return fallback
+        }
+        #expect(both.executable == binary)
+        #expect(both.manifest == model)
+        #expect(!both.isDefault)
+        let first = AVistaSelection.resolve(executable: binary, manifest: nil) { fallback }
+        #expect(first.executable == binary)
+        #expect(first.manifest == fallback.manifest)
+        #expect(!first.isDefault)
+        let second = AVistaSelection.resolve(executable: nil, manifest: model) { fallback }
+        #expect(second.executable == fallback.executable)
+        #expect(second.manifest == model)
+        #expect(!second.isDefault)
+        let neither = AVistaSelection.resolve(executable: nil, manifest: nil) { fallback }
+        #expect(neither.isDefault)
+        #expect(neither.executable == fallback.executable)
+        #expect(neither.manifest == fallback.manifest)
+    }
+
+    @MainActor private func withIsolatedLab(
+        operations: AVistaLab.CaptureOperations = .init(),
+        _ run: @MainActor (AVistaLab, UserDefaults, URL) async throws -> Void
+    ) async throws {
+        let suite = "AVistaLabTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        DeveloperToolsUnlockStore.setUnlocked(true, defaults: defaults)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lab = AVistaLab(defaults: defaults, sidecarRoot: root, temporaryDirectory: root, operations: operations)
+        do {
+            try await run(lab, defaults, root)
+        } catch {
+            lab.stopIfActive()
+            try await waitForStop(lab)
+            throw error
+        }
+        lab.stopIfActive()
+        try await waitForStop(lab)
+    }
+
+    @MainActor private func waitForStop(_ lab: AVistaLab) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while lab.phase != .off && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(lab.phase == .off)
+    }
+
+    @MainActor @Test func stopClearsSessionButKeepsOnlyManualPathsForNextEnable() async throws {
+        try await withIsolatedLab { lab, defaults, root in
+            let fm = FileManager.default
+            let folder = root.appendingPathComponent("sidecar", isDirectory: true)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            let binary = root.appendingPathComponent("custom")
+            let model = root.appendingPathComponent("custom.json")
+            for url in [binary, folder.appendingPathComponent("avista_v1")] {
+                try Data().write(to: url)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            }
+            try Data().write(to: model)
+            try Data().write(to: folder.appendingPathComponent("MODEL_MANIFEST.json"))
+            lab.enable()
+            #expect(lab.sidecarIsDefault)
+            #expect(defaults.object(forKey: "avista.manualExecutablePath") == nil)
+            #expect(defaults.object(forKey: "avista.manualManifestPath") == nil)
+            lab.select(binary, binary: true)
+            lab.select(model, binary: false)
+            lab.stop()
+            #expect(lab.executable == nil)
+            #expect(lab.manifest == nil)
+            try await waitForStop(lab)
+            #expect(defaults.string(forKey: "avista.manualExecutablePath") == binary.path)
+            #expect(defaults.string(forKey: "avista.manualManifestPath") == model.path)
+            lab.enable()
+            #expect(lab.phase == .setup)
+            #expect(lab.executable == binary)
+            #expect(lab.manifest == model)
+            #expect(!lab.sidecarIsDefault)
+            try fm.removeItem(at: model)
+            try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: binary.path)
+            let reopened = AVistaLab(defaults: defaults, sidecarRoot: root, temporaryDirectory: root)
+            reopened.enable()
+            #expect(reopened.sidecarIsDefault)
+            #expect(reopened.executable == folder.appendingPathComponent("avista_v1").resolvingSymlinksInPath())
+            #expect(reopened.manifest == folder.appendingPathComponent("MODEL_MANIFEST.json").resolvingSymlinksInPath())
+            reopened.stop()
+            try await waitForStop(reopened)
+        }
+    }
+
+    @MainActor @Test func restoredAliasesRecheckTypeAndNeverBypassLeafSymlinkCheck() async throws {
+        try await withIsolatedLab { lab, defaults, root in
+            let fm = FileManager.default
+            let real = root.appendingPathComponent("real", isDirectory: true)
+            let alias = root.appendingPathComponent("alias", isDirectory: true)
+            try fm.createDirectory(at: real, withIntermediateDirectories: false)
+            try fm.createSymbolicLink(at: alias, withDestinationURL: real)
+            let binary = alias.appendingPathComponent("binary")
+            let model = alias.appendingPathComponent("model")
+            try Data().write(to: binary)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+            try Data().write(to: model)
+            AVistaSelection.remember(binary, binary: true, in: defaults)
+            AVistaSelection.remember(model, binary: false, in: defaults)
+            lab.enable()
+            #expect(lab.executable == binary)
+            #expect(lab.manifest == model)
+            lab.stop()
+            try await waitForStop(lab)
+            let target = root.appendingPathComponent("target")
+            try fm.moveItem(at: binary, to: target)
+            try fm.createSymbolicLink(at: binary, withDestinationURL: target)
+            try fm.removeItem(at: model)
+            try fm.createDirectory(at: model, withIntermediateDirectories: false)
+            lab.enable()
+            #expect(lab.executable == nil)
+            #expect(lab.manifest == nil)
+            #expect(!lab.sidecarIsDefault)
+        }
+    }
+
+    @Test func closeConfirmationTracksTakeAndCancellationPreservesSession() {
+        var state = AVistaSession()
+        for phase in [AVistaSession.Phase.startingRecording, .recording, .finishing, .recognizing] {
+            let token = state.enter(phase)
+            #expect(!state.phase.allowsWindowClose { false })
+            #expect(state.current(token))
+            #expect(state.phase == phase)
+            #expect(state.phase.allowsWindowClose { true })
+        }
+        for phase in [AVistaSession.Phase.off, .setup, .connecting, .ready, .authorizing,
+                      .preview, .result, .stopping, .failure(.cancelled)] {
+            _ = state.enter(phase)
+            #expect(state.phase.allowsWindowClose { false })
+        }
+    }
+
+    @MainActor private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(6))
+        while !condition() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(condition())
+    }
+
+    /// Host the settings window's actual receiver, with observable history and focus.
+    @MainActor private final class DestinationProbe {
+        // Parallel test windows must not receive each other's destinations.
+        private let center = NotificationCenter()
+        private var navigation = SettingsNavigation()
+        private(set) var checkedModal = false
+
+        init(window: NSWindow) {
+            navigation.select(.avista)
+            let binding = Binding(get: { self.navigation }, set: { self.navigation = $0 })
+            window.contentView = NSHostingView(rootView: Color.clear.modifier(
+                SettingsDestinationRequests(navigation: binding, developerToolsUnlocked: true, center: center)))
+            window.orderFront(nil)
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+
+        private func requestVoice() {
+            let previous = SettingsDestination.pending
+            defer { SettingsDestination.pending = previous }
+            SettingsDestination.pending = "microphone-device"
+            center.post(name: .settingsDestinationRequested, object: "microphone-device")
+            #expect(SettingsDestination.pending == nil) // Prove the receiver actually ran.
+        }
+
+        func cancelAfterRequest(when ready: @escaping @MainActor () -> Bool = { true }) -> Timer {
+            // DispatchQueue.main may be suspended inside AppKit's nested loop.
+            let timer = Timer(timeInterval: 0.02, repeats: true) { timer in
+                MainActor.assumeIsolated {
+                    guard NSApp.modalWindow != nil, ready() else { return }
+                    timer.invalidate()
+                    let before = self.navigation
+                    self.requestVoice()
+                    #expect(self.navigation == before)
+                    #expect(self.navigation.selected == .avista)
+                    self.checkedModal = true
+                    NSApp.stopModal(withCode: .alertFirstButtonReturn)
+                }
+            }
+            RunLoop.main.add(timer, forMode: .modalPanel)
+            return timer
+        }
+
+        func verifyAfterDismissal() {
+            #expect(checkedModal)
+            #expect(navigation.selected == .avista)
+            requestVoice()
+            #expect(navigation.selected == .voice)
+            #expect(navigation.focusRequest?.id == "microphone-device")
+        }
+    }
+
+    @MainActor @Test func windowCloseWhileCaptureHasStartedButRecordIsPending() async throws {
+        for closeDuringStart in [false, true] {
+            // Hold the return to the lab after the real serial queue has started the take.
+            let gate = AsyncStream<Void>.makeStream()
+            var started = false
+            let operations = AVistaLab.CaptureOperations(authorize: { _ in }, preview: { _ in }, record: { capture in
+                try await capture.record(prepareInputs: {})
+                started = true
+                for await _ in gate.stream {}
+            })
+            try await withIsolatedLab(operations: operations) { lab, defaults, root in
+                defer { gate.continuation.finish() }
+                // Exercise AVistaProcess, including its hello request ID and shutdown pipe.
+                let executable = root.appendingPathComponent("sidecar")
+                let manifest = root.appendingPathComponent("manifest.json")
+                let script = #"""
+                #!/bin/sh
+                IFS= read -r hello || exit 1
+                id=$(printf '%s\n' "$hello" | /usr/bin/grep -Eo '[0-9a-f-]{36}') || exit 1
+                printf '{"protocol":1,"type":"result","request_id":"%s","model_id":"\#(AVistaSpec.model)","model_revision":"\#(AVistaSpec.revision)","model_sha256":"\#(AVistaSpec.weights)","sidecar_version":"0.1.0","devices":{"cpu":true,"mps":false},"offline":true,"max_duration_ms":60000}\n' "$id"
+                IFS= read -r shutdown
+                """#
+                try Data(script.utf8).write(to: executable)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+                try Data("{}".utf8).write(to: manifest)
+                _ = NSApplication.shared
+                let controller = VoiceController(storageDirectory: root, settingsDefaults: defaults)
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
+                                      styleMask: [.titled, .closable], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                var warnings = 0
+                let monitor = AVistaWindowObserver.Monitor(lab: lab) { alert in
+                    #expect(alert.alertStyle == .warning)
+                    warnings += 1
+                    if warnings == 2 && !closeDuringStart { return alert.runModal() }
+                    return warnings == 1 ? .alertFirstButtonReturn : .alertSecondButtonReturn
+                }
+                monitor.attach(to: window)
+                defer { withExtendedLifetime(monitor) {} }
+                lab.enable()
+                lab.select(executable, binary: true)
+                lab.select(manifest, binary: false)
+                lab.connect()
+                try await waitUntil { lab.phase == .ready }
+                lab.preview(controller)
+                try await waitUntil { lab.phase == .preview }
+                #expect(window.delegate?.windowShouldClose?(window) == true)
+                #expect(warnings == 0)
+                lab.record(controller)
+                try await waitUntil { started }
+                #expect(lab.phase == .startingRecording)
+                let token = lab.state.token
+                window.performClose(nil)
+                #expect(warnings == 1)
+                #expect(lab.state.current(token))
+                #expect(controller.benchRecordingActive)
+                if !closeDuringStart {
+                    gate.continuation.finish()
+                    try await waitUntil { lab.phase == .recording }
+                    let probe = DestinationProbe(window: window)
+                    let timer = probe.cancelAfterRequest()
+                    defer { timer.invalidate() }
+                    window.performClose(nil)
+                    probe.verifyAfterDismissal()
+                    #expect(lab.phase == .recording)
+                    #expect(controller.benchRecordingActive)
+                }
+                window.performClose(nil)
+                #expect(warnings == (closeDuringStart ? 2 : 3))
+                #expect(lab.phase == .stopping)
+                gate.continuation.finish()
+                try await waitForStop(lab)
+                #expect(!controller.benchRecordingActive)
+            }
+        }
+    }
+
+    @MainActor @Test func unconfirmedStopBlocksDestinationsOnlyWhileAlertIsVisible() async throws {
+        try await withIsolatedLab { lab, _, root in
+            _ = NSApplication.shared
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let monitor = AVistaWindowObserver.Monitor(lab: lab)
+            monitor.attach(to: window)
+            let probe = DestinationProbe(window: window)
+            defer { withExtendedLifetime(monitor) { window.close() } }
+            lab.enable()
+            // A foreign file prevents the real sweep from confirming cleanup.
+            let dir = root.appendingPathComponent(AVistaFiles.prefix + UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: dir) }
+            try Data([1]).write(to: dir.appendingPathComponent("unexpected"))
+            let timer = probe.cancelAfterRequest {
+                guard case .failure = lab.phase else { return false }
+                #expect(window.delegate?.windowShouldClose?(window) == false)
+                return true
+            }
+            defer { timer.invalidate() }
+            lab.stop()
+            try await waitUntil { probe.checkedModal && !AVistaModal.isPresented }
+            #expect(lab.phase == .failure(.cleanup))
+            #expect(window.delegate?.windowShouldClose?(window) == true)
+            probe.verifyAfterDismissal()
+        }
+    }
+
+    @MainActor @Test func detachedPageKeepsSessionUntilWindowEventOrRelock() async throws {
+        try await withIsolatedLab { lab, defaults, _ in
+            _ = NSApplication.shared
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
+                                  styleMask: [.titled, .closable, .miniaturizable],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let monitor = AVistaWindowObserver.Monitor(lab: lab)
+            let marker = AVistaWindowObserver.Marker()
+            marker.monitor = monitor
+            let content = try #require(window.contentView)
+            content.addSubview(marker)
+            lab.enable()
+            let token = lab.state.token
+            marker.removeFromSuperview()
+            #expect(window.delegate === monitor)
+            #expect(lab.state.current(token))
+            #expect(lab.phase == .setup)
+            NotificationCenter.default.post(name: NSWindow.willMiniaturizeNotification, object: window)
+            try await waitForStop(lab)
+            lab.enable()
+            DeveloperToolsUnlockStore.setUnlocked(false, defaults: defaults)
+            try await waitForStop(lab)
+            lab.enable()
+            #expect(lab.phase == .off)
+            DeveloperToolsUnlockStore.setUnlocked(true, defaults: defaults)
+            lab.enable()
+            #expect(lab.phase == .setup)
+            window.close()
+            try await waitForStop(lab)
+            withExtendedLifetime(monitor) {}
+        }
+    }
+
     @Test func defaultsOff() { #expect(AVistaSession().phase == .off) }
     @Test func locked() { #expect(!SettingsSection.avista.isAvailable(developerToolsUnlocked: false)) }
     @Test func unlocked() { #expect(SettingsSection.avista.isAvailable(developerToolsUnlocked: true)) }
@@ -1028,7 +1377,7 @@ struct AVistaRetainedTakeTests {
         try await withPeer { lab, dir, manifest, export in
             try finish(lab, manifest, "wait")
             try await waitFor { fm.fileExists(atPath: manifest.path + ".waiting") }
-            lab.leave()
+            lab.stopIfActive()
             try await waitFor { lab.phase == .off }
             #expect(!fm.fileExists(atPath: dir.path))
             #expect(lab.result == nil && lab.clip == nil)

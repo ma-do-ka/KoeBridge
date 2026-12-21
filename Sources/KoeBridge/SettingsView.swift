@@ -29,6 +29,34 @@ struct SettingsSearchCursor {
     }
 }
 
+/// The menu can open Settings before SwiftUI subscribes. Consume both paths
+/// here so a request rejected during a lab alert cannot replay on appearance.
+struct SettingsDestinationRequests: ViewModifier {
+    @Binding var navigation: SettingsNavigation
+    let developerToolsUnlocked: Bool
+    var center: NotificationCenter = .default
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(center.publisher(for: .settingsDestinationRequested)) {
+                open($0.object as? String)
+            }
+            .onAppear { open(SettingsDestination.pending) }
+    }
+
+    private func open(_ id: String?) {
+        guard let id, let entry = SettingsSearchCatalog.entries.first(where: { $0.id == id }) else { return }
+        SettingsDestination.pending = nil
+        focus(entry)
+    }
+
+    func focus(_ entry: SettingsSearchEntry) {
+        guard !AVistaModal.isPresented,
+              entry.section.isAvailable(developerToolsUnlocked: developerToolsUnlocked) else { return }
+        navigation.focus(entry)
+    }
+}
+
 /// Owns navigation and window-lived drafts; page views receive their actual
 /// settings dependencies and bindings explicitly.
 struct SettingsView: View {
@@ -85,14 +113,14 @@ struct SettingsView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     HStack(spacing: 0) {
-                        Button { navigation.back() } label: {
+                        Button { if !AVistaModal.isPresented { navigation.back() } } label: {
                             Image(systemName: "chevron.left")
                                 .frame(width: 28, height: 28)
                         }
                         .disabled(!navigation.canGoBack)
                         .help("前の設定画面へ戻る")
                         Divider().frame(height: 18)
-                        Button { navigation.forward() } label: {
+                        Button { if !AVistaModal.isPresented { navigation.forward() } } label: {
                             Image(systemName: "chevron.right")
                                 .frame(width: 28, height: 28)
                         }
@@ -184,28 +212,9 @@ struct SettingsView: View {
         } message: {
             Text("macOSのキーチェーン内に保存したKoeBridge用AmiVoice APIキーを削除します。")
         }
-        // The menu can open Settings before SwiftUI subscribes.
-        // Handle that pending request on view appearance as well.
-        .onReceive(NotificationCenter.default.publisher(for: .settingsDestinationRequested)) { note in
-            if let id = note.object as? String,
-               let entry = SettingsSearchCatalog.entries.first(where: { $0.id == id }) {
-                focus(entry)
-                SettingsDestination.pending = nil
-            }
-        }
-        .onAppear {
-            if let id = SettingsDestination.pending,
-               let entry = SettingsSearchCatalog.entries.first(where: { $0.id == id }) {
-                focus(entry)
-                SettingsDestination.pending = nil
-            }
-            Task { @MainActor in openPendingUpdatePage() }
-        }
-        .onReceive(updater.$requestedUpdatePage) { request in
-            guard request > 0 else { return }
-            // @Published publishes in willSet. Defer until storage updates.
-            Task { @MainActor in openPendingUpdatePage() }
-        }
+        .modifier(destinations)
+        .onAppear { scheduleUpdatePage(updater.requestedUpdatePage) }
+        .onReceive(updater.$requestedUpdatePage) { scheduleUpdatePage($0) }
         .onChange(of: developerToolsUnlocked) { _, unlocked in
             guard !unlocked else { return }
             // A page that is about to disappear must not keep capturing audio
@@ -257,10 +266,11 @@ struct SettingsView: View {
     }
 
     private func rememberSearchDestination(_ entry: SettingsSearchEntry) {
-        guard !composing, entry.section.isAvailable(developerToolsUnlocked: developerToolsUnlocked) else { return }
+        guard !AVistaModal.isPresented, !composing,
+              entry.section.isAvailable(developerToolsUnlocked: developerToolsUnlocked) else { return }
         searchFocused = false
         searchText = ""
-        focus(entry)
+        destinations.focus(entry)
         recentSettings.remember(entry.id)
     }
 
@@ -320,23 +330,27 @@ struct SettingsView: View {
     }
 
     private func go(_ section: SettingsSection) {
-        guard section.isAvailable(developerToolsUnlocked: developerToolsUnlocked) else { return }
+        guard !AVistaModal.isPresented,
+              section.isAvailable(developerToolsUnlocked: developerToolsUnlocked) else { return }
         navigation.select(section)
     }
 
-    /// Programmatic destinations cannot reveal the bench page while locked.
-    private func focus(_ entry: SettingsSearchEntry) {
-        guard entry.section.isAvailable(developerToolsUnlocked: developerToolsUnlocked) else { return }
-        navigation.focus(entry)
+    private var destinations: SettingsDestinationRequests {
+        SettingsDestinationRequests(navigation: $navigation, developerToolsUnlocked: developerToolsUnlocked)
     }
 
-    private func openPendingUpdatePage() {
-        guard updater.requestedUpdatePage > 0,
-              let target = SettingsSearchCatalog.entries.first(where: { $0.id == "updates" })
-        else { return }
-        searchText = ""
-        navigation.focus(target)
-        updater.consumedUpdatePageRequest()
+    private func scheduleUpdatePage(_ request: Int) {
+        guard request > 0 else { return }
+        // @Published sends in willSet. Check both receipt and deferred delivery.
+        let blocked = AVistaModal.isPresented
+        Task { @MainActor in
+            guard updater.requestedUpdatePage == request else { return }
+            defer { updater.consumedUpdatePageRequest() }
+            guard !blocked, !AVistaModal.isPresented,
+                  let target = SettingsSearchCatalog.entries.first(where: { $0.id == "updates" }) else { return }
+            searchText = ""
+            destinations.focus(target)
+        }
     }
 
     private var sidebar: some View {
@@ -536,7 +550,7 @@ struct SettingsView: View {
                 focusRequest: navigation.focusRequest, requestKeyDeletion: { confirmDeleteAmiVoiceKey = true },
                 navigateToTerms: {
                     if let entry = SettingsSearchCatalog.entries.first(where: { $0.id == "words" }) {
-                        navigation.focus(entry)
+                        destinations.focus(entry)
                     }
                 }
             )
