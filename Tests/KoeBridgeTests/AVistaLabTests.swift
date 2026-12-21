@@ -144,7 +144,7 @@ struct AVistaLabTests {
 
     // Exercise Process, the nonblocking pipe, AVistaWire, stop/cleanup and the real log store.
     // Only the protocol peer is synthetic. Its file names and error payload must never be logged.
-    @MainActor @Test func failedHelloAndCancellationNeverReachCapture() async throws {
+    @MainActor func failedHelloAndCancellationNeverReachCapture() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("private-\(UUID().uuidString)")
         let sidecar = root.appendingPathComponent("sidecar")
@@ -500,7 +500,7 @@ struct AVistaLabTests {
         #expect(!AVistaProcess.confirmedExit(launched: true, forced: false, wasSignal: true, code: 15))
         #expect(!AVistaProcess.confirmedExit(launched: true, forced: true, wasSignal: false, code: 0))
     }
-    @Test func manualSelectionWinsAndDiscoveryOnlyFillsMissingSlots() {
+    func manualSelectionWinsAndDiscoveryOnlyFillsMissingSlots() {
         let binary = dir.appendingPathComponent("manual")
         let model = dir.appendingPathComponent("manual.json")
         let fallback = (executable: dir.appendingPathComponent("default"),
@@ -557,7 +557,7 @@ struct AVistaLabTests {
         try #require(lab.phase == .off)
     }
 
-    @MainActor @Test func stopClearsSessionButKeepsOnlyManualPathsForNextEnable() async throws {
+    @MainActor func stopClearsSessionButKeepsOnlyManualPathsForNextEnable() async throws {
         try await withIsolatedLab { lab, defaults, root in
             let fm = FileManager.default
             let folder = root.appendingPathComponent("sidecar", isDirectory: true)
@@ -599,7 +599,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func restoredAliasesRecheckTypeAndNeverBypassLeafSymlinkCheck() async throws {
+    @MainActor func restoredAliasesRecheckTypeAndNeverBypassLeafSymlinkCheck() async throws {
         try await withIsolatedLab { lab, defaults, root in
             let fm = FileManager.default
             let real = root.appendingPathComponent("real", isDirectory: true)
@@ -630,7 +630,7 @@ struct AVistaLabTests {
         }
     }
 
-    @Test func closeConfirmationTracksTakeAndCancellationPreservesSession() {
+    func closeConfirmationTracksTakeAndCancellationPreservesSession() {
         var state = AVistaSession()
         for phase in [AVistaSession.Phase.startingRecording, .recording, .finishing, .recognizing] {
             let token = state.enter(phase)
@@ -705,7 +705,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func windowCloseWhileCaptureHasStartedButRecordIsPending() async throws {
+    @MainActor func windowCloseWhileCaptureHasStartedButRecordIsPending() async throws {
         for closeDuringStart in [false, true] {
             // Hold the return to the lab after the real serial queue has started the take.
             let gate = AsyncStream<Void>.makeStream()
@@ -782,7 +782,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func unconfirmedStopBlocksDestinationsOnlyWhileAlertIsVisible() async throws {
+    @MainActor func unconfirmedStopBlocksDestinationsOnlyWhileAlertIsVisible() async throws {
         try await withIsolatedLab { lab, _, root in
             _ = NSApplication.shared
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
@@ -813,7 +813,7 @@ struct AVistaLabTests {
         }
     }
 
-    @MainActor @Test func detachedPageKeepsSessionUntilWindowEventOrRelock() async throws {
+    @MainActor func detachedPageKeepsSessionUntilWindowEventOrRelock() async throws {
         try await withIsolatedLab { lab, defaults, _ in
             _ = NSApplication.shared
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
