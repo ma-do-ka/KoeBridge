@@ -37,6 +37,211 @@ struct AVistaLabTests {
         fields.merge(overrides) { _, new in new }
         return try AVistaWire.result(data(fields), id: id, hello: hello(), selected: "auto")
     }
+    @Test func stageMessagesCoverEveryFaultAndPinTimeoutAdvice() {
+        let timeouts: [(AVistaStage, String)] = [
+            (.connect, "【接続確認（hello）】応答が制限時間内に届きませんでした。停止後に再接続してください。"),
+            (.preview, "【プレビュー】制限時間を超えました。カメラの接続と許可を確認してください。"),
+            (.record, "【録画】制限時間を超えました。カメラとマイクを確認してください。"),
+            (.finish, "【録画終了処理】制限時間内に録画を確定できませんでした。空き容量と機器を確認してください。"),
+            (.transcribe, "【認識】制限時間を超えました。停止後に短く録り直してください。"),
+            (.stop, "【停止処理】制限時間を超えました。もう一度停止してください。")
+        ]
+        for (stage, expected) in timeouts {
+            #expect(AVistaSession.Phase.failure(AVistaFault(.timeout, at: stage)).label == expected)
+        }
+        #expect(AVistaFault.timeout.stage == .finish)
+        for kind in AVistaFault.Kind.allCases {
+            for stage in AVistaStage.allCases {
+                let label = AVistaSession.Phase.failure(AVistaFault(kind, at: stage)).label
+                #expect(label.hasPrefix("【\(stage.label)】"))
+                if stage != .transcribe { #expect(!label.contains("録り直")) }
+            }
+        }
+        let mismatch = AVistaFault.remote("model_hash_mismatch")
+        #expect(mismatch.message.contains("接続できません（model_hash_mismatch）"))
+        #expect(!AVistaFault.remote("private-path").message.contains("private-path"))
+    }
+
+    @Test func unconfirmedStopRetainsTheEarlierFault() {
+        let first = AVistaFault(.timeout, at: .transcribe)
+        let label = AVistaSession.Phase.failure(.teardown, preceding: first).label
+        #expect(label == first.message + "\n" + AVistaFault.teardown.message)
+    }
+
+    @Test func wireRejectionsKeepTheRequestStage() throws {
+        for code in AVistaWire.codes {
+            let fields: [String: Any] = ["type": "error", "code": code, "safe_message": "private", "retryable": true]
+            let kind: AVistaFault.Kind = code == "timeout" ? .timeout : code == "cancelled" ? .cancelled : .remote
+            #expect(throws: AVistaFault(kind, at: .connect, code: code)) { _ = try hello(fields) }
+            #expect(throws: AVistaFault(kind, at: .transcribe, code: code)) { _ = try result(fields) }
+        }
+    }
+
+    @Test func permissionStatesAndPrivacyPanes() {
+        let states: [(AVAuthorizationStatus, AVistaInput.Permission)] = [
+            (.notDetermined, .undecided), (.authorized, .allowed), (.denied, .denied), (.restricted, .denied)
+        ]
+        for (status, expected) in states { #expect(AVistaInput.Permission(status) == expected) }
+        #expect(AVistaInput.camera.mediaType == .video)
+        #expect(AVistaInput.microphone.mediaType == .audio)
+        #expect(AVistaInput.camera.settingsURL.absoluteString.hasSuffix("?Privacy_Camera"))
+        #expect(AVistaInput.microphone.settingsURL.absoluteString.hasSuffix("?Privacy_Microphone"))
+        #expect(throws: AVistaFault.micKey) {
+            try AVistaSession.authorize(camera: false, hasInfo: false, granted: true)
+        }
+    }
+
+    @MainActor @Test func permissionsRefreshBeforeEnableWithoutLaunchingOrRequestingAccess() throws {
+        try isolated { root in
+            let lab = AVistaLab(sidecarRoot: root, temporaryDirectory: root, unlocked: { true },
+                                record: { _ in Issue.record("No stage should have started") })
+            lab.appeared()
+            for input in AVistaInput.allCases {
+                let actual = AVCaptureDevice.authorizationStatus(for: input.mediaType)
+                #expect(lab.permissions[input] == AVistaInput.Permission(actual))
+            }
+            #expect(lab.phase == .off && !lab.requestingAccess && lab.session == nil)
+            let contents = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            #expect(contents.isEmpty)
+        }
+    }
+
+    @MainActor @Test func stageLogIsBoundedAndDropsPayloadsAndRevokedEvents() throws {
+        try isolated { root in
+            let store = DiagnosticFileStore(fileURL: root.appendingPathComponent("main"),
+                                            maximumFileBytes: 120, maximumGenerations: 2)
+            let mirror = DiagnosticFileStore(fileURL: root.appendingPathComponent("mirror"))
+            let writer = DiagnosticWriter(main: store, microphone: mirror)
+            var enabled = true
+            var trace = AVistaStageTrace { entry in
+                DiagnosticLog.record({ entry }, enabled: { enabled }, writer: writer)
+            }
+            let start = ContinuousClock.now
+            trace.enter(.connect, now: start)
+            trace.enter(.ready, now: start.advanced(by: .milliseconds(17)))
+            trace.enter(.transcribe, now: start.advanced(by: .milliseconds(40)))
+            let privateResult = try result(["text": "private-transcript"])
+            let fault = trace.failed(.remote("/private/fixture.wav\n" + privateResult.text),
+                                     now: start.advanced(by: .milliseconds(113)))
+            #expect(fault.stage == .transcribe)
+            enabled = false
+            trace.enter(.stop)
+            _ = trace.failed(.teardown)
+            writer.flush()
+            #expect(writer.failedBatchCount == 0)
+            let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            #expect(names.sorted() == ["main", "main.1"])
+            func event(_ url: URL) throws -> String {
+                let bytes = try Data(contentsOf: url)
+                #expect(bytes.count <= 120)
+                let row = try #require(String(data: bytes, encoding: .utf8))
+                return String(row.drop(while: { $0 != " " }).dropFirst())
+            }
+            #expect(try event(store.rotatedURL) == "avista from=ready stage=transcribe elapsed_ms=23\n")
+            #expect(try event(store.fileURL) == "avista stage=transcribe fault=remote elapsed_ms=73\n")
+        }
+    }
+
+    // Exercise Process, the nonblocking pipe, AVistaWire, stop/cleanup and the real log store.
+    // Only the protocol peer is synthetic. Its file names and error payload must never be logged.
+    @MainActor @Test func failedHelloAndCancellationNeverReachCapture() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("private-\(UUID().uuidString)")
+        let sidecar = root.appendingPathComponent("sidecar")
+        try fm.createDirectory(at: sidecar, withIntermediateDirectories: true)
+        var canRemoveRoot = true
+        defer { if canRemoveRoot { try? fm.removeItem(at: root) } }
+        let executable = sidecar.appendingPathComponent("avista_v1")
+        let manifest = sidecar.appendingPathComponent("MODEL_MANIFEST.json")
+        try Data().write(to: manifest)
+        let store = DiagnosticFileStore(fileURL: root.appendingPathComponent("main"))
+        let writer = DiagnosticWriter(main: store, microphone: store)
+        let lab = AVistaLab(sidecarRoot: root, temporaryDirectory: root, unlocked: { true }) { entry in
+            DiagnosticLog.record({ entry }, enabled: { true }, writer: writer)
+        }
+        func install(_ script: String) throws {
+            try Data(("#!/bin/sh\nIFS= read -r line\n" + script + "\nIFS= read -r shutdown\n").utf8)
+                .write(to: executable, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        }
+        func waitFor(_ condition: () -> Bool) async throws {
+            // Allow for main-actor scheduling and teardown after the 5 s hello deadline.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+            do {
+                while !condition() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+                try #require(condition())
+            } catch {
+                // Removing the fixture during stop makes sweep fail and opens a modal alert.
+                // Give cleanup its own cancellation-independent wait, then rethrow the test failure.
+                lab.stop()
+                canRemoveRoot = await Task { @MainActor in
+                    let limit = ContinuousClock.now.advanced(by: .seconds(20))
+                    while lab.phase == .stopping && ContinuousClock.now < limit {
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
+                    return lab.phase != .stopping
+                }.value
+                writer.flush()
+                #expect(canRemoveRoot)
+                throw error
+            }
+        }
+
+        try install(#"""
+        id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"request_id" *: *"([^"]+)".*/\1/')
+        printf '{"protocol":1,"request_id":"%s","type":"error","code":"timeout","safe_message":"private-transcript.wav","retryable":true}\n' "$id"
+        """#)
+        lab.enable()
+        lab.connect()
+        try await waitFor { lab.phase == .failure(AVistaFault(.timeout, at: .connect)) }
+        #expect(lab.phase.label.contains("再接続"))
+        lab.refreshPermissions()
+        #expect(lab.permissions.count == 2)
+        lab.stop()
+        try await waitFor { lab.phase == .off }
+
+        lab.enable()
+        try fm.removeItem(at: manifest)
+        lab.connect()
+        try await waitFor { lab.phase == .failure(.badFile) }
+        lab.stop()
+        try await waitFor { lab.phase == .off }
+        try Data().write(to: manifest)
+
+        try install(#": > "$7.waiting""#)
+        lab.enable()
+        lab.connect()
+        try await waitFor { fm.fileExists(atPath: manifest.path + ".waiting") }
+        lab.stop(.cancelled)
+        try await waitFor { lab.phase == .failure(AVistaFault(.cancelled, at: .connect)) }
+        #expect(lab.session == nil && lab.hello == nil)
+        let files = try fm.contentsOfDirectory(atPath: root.path)
+        #expect(!files.contains { $0.hasPrefix(AVistaFiles.prefix) })
+        writer.flush()
+        #expect(writer.failedBatchCount == 0)
+        let log = try String(contentsOf: store.fileURL, encoding: .utf8)
+        let failures = log.split(separator: "\n").filter { $0.contains(" fault=") }
+        #expect(failures.count == 3)
+        #expect(failures.first?.contains("stage=connect fault=timeout elapsed_ms=") == true)
+        #expect(failures.dropFirst().first?.contains("stage=connect fault=badFile elapsed_ms=") == true)
+        #expect(failures.last?.contains("stage=connect fault=cancelled elapsed_ms=") == true)
+        for forbidden in ["private-", "avista_v1", "MODEL_MANIFEST", ".wav", "stage=ready", "stage=preview",
+                          "stage=record", "stage=finish", "stage=transcribe", "stage=measurement"] {
+            #expect(!log.contains(forbidden))
+        }
+
+        let space = try AVistaFiles(base: root)
+        let process = AVistaProcess(root: space.dir)
+        do {
+            _ = try await process.start(executable: executable, manifest: manifest, helloMS: 50)
+            Issue.record("A silent peer must time out")
+        } catch let fault as AVistaFault {
+            #expect(fault == AVistaFault(.timeout, at: .connect))
+        }
+        try await process.stop()
+        try space.dispose()
+    }
+
     @Test func measurementMetadataOmitsRecognitionText() throws {
         let answer = try result([
             "text": "this must not be exported",
@@ -434,7 +639,7 @@ struct AVistaLabTests {
             #expect(state.phase == phase)
             #expect(state.phase.allowsWindowClose { true })
         }
-        for phase in [AVistaSession.Phase.off, .setup, .connecting, .ready, .authorizing,
+        for phase in [AVistaSession.Phase.off, .setup, .connecting, .ready, .authorizing(.camera),
                       .preview, .result, .stopping, .failure(.cancelled)] {
             _ = state.enter(phase)
             #expect(state.phase.allowsWindowClose { false })
@@ -660,7 +865,7 @@ struct AVistaLabTests {
     }
     @Test func staleAuthorizationAfterCancel() {
         var state = AVistaSession()
-        let previous = state.enter(.authorizing)
+        let previous = state.enter(.authorizing(.camera))
         _ = state.enter(.stopping)
         #expect(!state.current(previous))
     }
@@ -883,7 +1088,7 @@ struct AVistaLabTests {
         }
     }
     @Test func unknownRSSIsNotZero() {
-        #expect(throws: AVistaFault.malformed) { _ = try result(["peak_rss_bytes": 0]) }
+        #expect(throws: AVistaFault(.malformed, at: .transcribe)) { _ = try result(["peak_rss_bytes": 0]) }
     }
     @Test func tooHighFPSRejected() {
         #expect(throws: AVistaFault.sync) {
@@ -965,7 +1170,7 @@ struct AVistaLabTests {
         }
     }
     @Test func timeoutIsClassified() {
-        #expect(throws: AVistaFault.timeout) {
+        #expect(throws: AVistaFault(.timeout, at: .connect)) {
             _ = try hello(["type": "error","code": "timeout","retryable":true,"safe_message":""])
         }
         #expect(AVistaSpec.helloMS == 30_000)
@@ -990,7 +1195,7 @@ struct AVistaLabTests {
         #expect(state.statusLabel(at: retry) == "接続済み・カメラ停止中")
     }
     @Test func timeoutPrecedesChildExit() {
-        #expect(throws: AVistaFault.timeout) {
+        #expect(throws: AVistaFault(.timeout, at: .connect)) {
             _ = try AVistaWire.requireLive(
                 hello(["type":"error","code":"timeout","retryable":true,"safe_message":""]), alive: false)
         }
@@ -999,7 +1204,7 @@ struct AVistaLabTests {
         #expect(throws: AVistaFault.processDied) { _ = try AVistaWire.requireLive(hello(), alive: false) }
     }
     @Test func cancelIsClassified() {
-        #expect(throws: AVistaFault.cancelled) {
+        #expect(throws: AVistaFault(.cancelled, at: .connect)) {
             _ = try hello(["type": "error","code": "cancelled","retryable":true,"safe_message":""])
         }
     }
@@ -1008,16 +1213,16 @@ struct AVistaLabTests {
         #expect(r.mouthPercent == 80 && r.peak_rss_bytes == nil && r.timings_ms.total == 16)
     }
     @Test func switchedModelRejected() {
-        #expect(throws: AVistaFault.malformed) { _ = try result(["model_revision":String(repeating:"b", count:40)]) }
+        #expect(throws: AVistaFault(.malformed, at: .transcribe)) { _ = try result(["model_revision":String(repeating:"b", count:40)]) }
     }
     @Test func falseMPSRejected() {
-        #expect(throws: AVistaFault.malformed) { _ = try result(["device":"mps"]) }
+        #expect(throws: AVistaFault(.malformed, at: .transcribe)) { _ = try result(["device":"mps"]) }
     }
     @Test func impossibleMouthCount() {
-        #expect(throws: AVistaFault.malformed) { _ = try result(["frames_mouth_detected":26]) }
+        #expect(throws: AVistaFault(.malformed, at: .transcribe)) { _ = try result(["frames_mouth_detected":26]) }
     }
     @Test func invalidOffsetResult() {
-        #expect(throws: AVistaFault.sync) { _ = try result(["sync_offset_ms":121]) }
+        #expect(throws: AVistaFault(.sync, at: .transcribe)) { _ = try result(["sync_offset_ms":121]) }
     }
     @Test func wavHeader() throws {
         let wav = try AVistaFiles.wav(Data(repeating: 0, count: 32000))
@@ -1273,7 +1478,7 @@ struct AVistaRetainedTakeTests {
         try await withPeer { lab, dir, manifest, export in
             try finish(lab, manifest, code)
             try await waitFor { if case .retained = lab.phase { return true }; return false }
-            #expect(lab.phase == .retained(code == "timeout" ? .timeout : .remote(code)))
+            #expect(lab.phase == .retained(code == "timeout" ? AVistaFault(.timeout, at: .transcribe) : AVistaFault(.remote, at: .transcribe, code: code)))
             #expect(lab.clip?.duration == 1_000)
             #expect(lab.result == nil && !lab.didRecognize && !lab.measurementFailed)
             let wav = try AVistaFiles.wav(pcm)
@@ -1321,7 +1526,7 @@ struct AVistaRetainedTakeTests {
         try await withPeer { lab, dir, manifest, export in
             try fm.removeItem(at: export)
             try finish(lab, manifest, "face_not_found")
-            try await waitFor { lab.phase == .retained(.remote("face_not_found")) }
+            try await waitFor { lab.phase == .retained(AVistaFault(.remote, at: .transcribe, code: "face_not_found")) }
             #expect(lab.measurementFailed && lab.result == nil)
             try fm.createDirectory(at: export, withIntermediateDirectories: false)
             try Data("success\n".utf8).write(to: manifest)
@@ -1341,7 +1546,7 @@ struct AVistaRetainedTakeTests {
         try await withPeer(measuring: false) { lab, dir, manifest, export in
             for discard in [true, false] {
                 try finish(lab, manifest, "face_not_found")
-                try await waitFor { lab.phase == .retained(.remote("face_not_found")) }
+                try await waitFor { lab.phase == .retained(AVistaFault(.remote, at: .transcribe, code: "face_not_found")) }
                 if discard {
                     lab.discardTake()
                     #expect(lab.phase == .ready)
@@ -1361,7 +1566,7 @@ struct AVistaRetainedTakeTests {
     @Test func missingVideoCannotReachPeerOnRetry() async throws {
         try await withPeer { lab, dir, manifest, export in
             try finish(lab, manifest, "face_not_found")
-            try await waitFor { lab.phase == .retained(.remote("face_not_found")) }
+            try await waitFor { lab.phase == .retained(AVistaFault(.remote, at: .transcribe, code: "face_not_found")) }
             try fm.removeItem(at: dir.appendingPathComponent("video.mp4"))
             lab.retryRecognition()
             try await waitFor { lab.phase == .retained(.badFile) }

@@ -63,17 +63,21 @@ final class AVistaProcess {
             throw error as? AVistaFault ?? .processDied
         }
         let id = UUID()
-        let data = try await exchange(AVistaWire.request("hello", id: id, dir: root), ms: helloMS)
+        let data = try await exchange(AVistaWire.request("hello", id: id, dir: root), stage: .connect, ms: helloMS)
         return try AVistaWire.requireLive(AVistaWire.hello(data, id: id), alive: task.isRunning)
     }
     func transcribe(_ clip: AVistaClip, hello: AVistaHello, device: String) async throws -> AVistaResult {
-        guard hello.devices.accepts(device) else { throw AVistaFault.remote("device_unavailable") }
-        let id = UUID()
-        let line = try AVistaWire.request("transcribe", id: id, dir: root, clip: clip, device: device)
-        mediaHandedOff = true
-        let data = try await exchange(line, ms: clip.deadlineMS)
-        return try AVistaWire.requireLive(
-            AVistaWire.result(data, id: id, hello: hello, selected: device), alive: task.isRunning)
+        do {
+            guard hello.devices.accepts(device) else { throw AVistaFault.remote("device_unavailable") }
+            let id = UUID()
+            let line = try AVistaWire.request("transcribe", id: id, dir: root, clip: clip, device: device)
+            mediaHandedOff = true
+            let data = try await exchange(line, stage: .transcribe, ms: clip.deadlineMS)
+            return try AVistaWire.requireLive(
+                AVistaWire.result(data, id: id, hello: hello, selected: device), alive: task.isRunning)
+        } catch let fault as AVistaFault {
+            throw fault.at(.transcribe)
+        }
     }
     private func send(_ data: Data) throws {
         guard task.isRunning else { throw AVistaFault.processDied }
@@ -81,8 +85,8 @@ final class AVistaProcess {
         let count = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
         guard count == data.count else { throw AVistaFault.processDied }
     }
-    private func exchange(_ data: Data, ms: Int) async throws -> Data {
-        guard !outstanding, !stopping else { throw AVistaFault.cancelled }
+    private func exchange(_ data: Data, stage: AVistaStage, ms: Int) async throws -> Data {
+        guard !outstanding, !stopping else { throw AVistaFault(.cancelled, at: stage) }
         outstanding = true
         defer { outstanding = false }
         let due = ContinuousClock.now.advanced(by: .milliseconds(ms))
@@ -98,7 +102,7 @@ final class AVistaProcess {
             }
             if ContinuousClock.now >= due {
                 // Caller immediately enters stop(), which gives the sidecar its bounded cleanup grace.
-                throw AVistaFault.timeout
+                throw AVistaFault(.timeout, at: stage)
             }
             let n = bytes.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
             if n > 0 {
@@ -114,7 +118,7 @@ final class AVistaProcess {
                 try await Task.sleep(for: .milliseconds(20))
             }
         }
-        throw AVistaFault.cancelled
+        throw AVistaFault(.cancelled, at: stage)
     }
     // Also used for setup failures before PID registration. The owner
     // still awaits stop() before releasing the directory lease.
@@ -194,7 +198,7 @@ final class AVistaProcess {
         }
         let settled = await stopDescendants()
         try? input.fileHandleForWriting.close()
-        guard !task.isRunning else { throw AVistaFault.processDied }
+        guard !task.isRunning else { throw AVistaFault(.processDied, at: .stop) }
         // If we had to kill A outright (or it crashed by signal), an exited PID alone
         // does not prove descendants no longer hold media. Preserve files and fail closed.
         guard settled else { throw AVistaFault.teardown }
