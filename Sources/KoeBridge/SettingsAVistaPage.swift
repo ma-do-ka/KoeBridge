@@ -7,7 +7,6 @@ import KoeBridgeCore
 struct SettingsAVistaPage: View {
     @ObservedObject var controller: VoiceController
     @StateObject private var lab = AVistaLab.shared
-    @AppStorage(DiagnosticLog.preferenceKey) private var diagnosticsEnabled = false
 
     var body: some View {
         SettingsPageScrollView(section: .avista, focusRequest: nil) {
@@ -21,11 +20,6 @@ struct SettingsAVistaPage: View {
                 }
                 Text("カメラはプレビュー開始後、マイクは録画操作後に使います。最長60秒。認識に失敗した録画は再認識のため一時保持し、成功・破棄・停止時に削除します。")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                permissions
-                Text(diagnosticsEnabled
-                     ? "動作記録はオンです。処理段階・エラーの種類・所要時間をこのMacに記録します。"
-                     : "診断するには「履歴とデータ」で「問題調査用の記録を残す」をオンにしてください。")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if lab.configurable { configuration }
                 if let h = lab.hello { connection(h) }
                 if lab.canSelectCamera { cameraPicker }
@@ -52,42 +46,6 @@ struct SettingsAVistaPage: View {
         }
         .background(AVistaWindowObserver())
         .onAppear { lab.appeared() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            lab.refreshPermissions()
-        }
-    }
-    private var permissions: some View {
-        GroupBox("機器の許可") {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(AVistaInput.allCases, id: \.self) { input in
-                    let status = lab.permissions[input] ?? input.permission
-                    LabeledContent(input.name) {
-                        Text(status.rawValue)
-                        switch status {
-                        case .undecided:
-                            if input.hasUsageDescription {
-                                Button("許可を求める") {
-                                    Task { await lab.requestPermission(input) }
-                                }
-                                .disabled(lab.requestingAccess)
-                                .accessibilityLabel("\(input.name)の許可を求める")
-                            } else {
-                                Text("利用説明のある検証版が必要です。")
-                            }
-                        case .denied:
-                            Button("システム設定を開く") { lab.openSettings(input) }
-                                .accessibilityLabel("\(input.name)のシステム設定を開く")
-                        case .allowed:
-                            Image(systemName: "checkmark.circle").accessibilityHidden(true)
-                        }
-                    }
-                }
-                if let settingsUnavailable = lab.settingsUnavailable {
-                    Text("システム設定の「プライバシーとセキュリティ」から「\(settingsUnavailable.name)」を開いてください。")
-                        .font(.caption).fixedSize(horizontal: false, vertical: true)
-                }
-            }.padding(6)
-        }
     }
     private var symbol: String {
         switch lab.phase {
@@ -206,10 +164,8 @@ struct SettingsAVistaPage: View {
                         .disabled(lab.executable == nil || lab.manifest == nil)
                 case .ready, .result:
                     Button("プレビュー開始") { lab.preview(controller) }
-                        .disabled(lab.requestingAccess)
                 case .preview:
                     Button("録画開始") { lab.record(controller) }
-                        .disabled(lab.requestingAccess)
                 case .recording:
                     Button("録画を終了して認識") { lab.finish() }
                 case .retained:
