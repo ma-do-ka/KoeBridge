@@ -6,7 +6,7 @@ enum AVistaSpec {
     static let fps = 25, width = 640, height = 360, hz = 16_000
     static let captureWidth = 1280, captureHeight = 720
     static let videoName = "video.mp4"
-    static let maxMS = 60_000, deadlineMS = 120_000, helloMS = 30_000, graceMS = 5_000
+    static let maxMS = 60_000, deadlineMS = 120_000, helloMS = 5_000, graceMS = 5_000
     static let limit = 65_536, audioLimit = 10 << 20, videoLimit = 256 << 20
     static let audioFormat = "wav_pcm_s16le_16000_mono"
     static let model = "enactic/avista-base"
@@ -16,12 +16,6 @@ enum AVistaSpec {
     static let offline = ["HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
                           "HF_DATASETS_OFFLINE": "1", "PYTHONDONTWRITEBYTECODE": "1",
                           "PYTHONUNBUFFERED": "1", "PYTHONNOUSERSITE": "1", "LANG": "en_US.UTF-8"]
-    static func environment(device: String) -> [String: String] {
-        var environment = offline
-        if device == "mps" { environment["AVISTA_MPS_FALLBACK"] = "1" }
-        return environment
-    }
-
     static func args(root: URL, manifest: URL) -> [String] {
         ["serve", "--protocol", "1", "--allowed-root", root.path, "--model-manifest", manifest.path]
     }
@@ -69,7 +63,6 @@ struct AVistaFault: Error, Equatable {
 
     // Leaf operations supply their native context. Shared helpers are rebound by the calling operation.
     func at(_ stage: AVistaStage) -> Self { Self(kind, at: stage, code: remoteCode) }
-    var wireCode: String? { remoteCode }
     static let deniedCamera = Self(.deniedCamera, at: .preview)
     static let deniedMic = Self(.deniedMic, at: .record)
     static let cameraKey = Self(.cameraKey, at: .preview)
@@ -183,13 +176,6 @@ struct AVistaCadence {
 
 struct AVistaClip {
     let duration: Int, audioOffset: Int, videoOffset: Int, fps: Double
-    // Protocol 1 rejects anything above 120 s. Reserve 60 s for cold load
-    // (observed up to 30.4 s), then one millisecond per millisecond of media.
-    var deadlineMS: Int {
-        let base = 60_000
-        return base + min(max(0, duration), AVistaSpec.deadlineMS - base)
-    }
-
     func validate() throws {
         guard (1...AVistaSpec.maxMS).contains(duration), fps.isFinite, fps >= 1, fps <= 60,
               (0...AVistaSpec.maxMS).contains(audioOffset), (0...AVistaSpec.maxMS).contains(videoOffset),
@@ -221,11 +207,6 @@ struct AVistaHello: Decodable {
     let max_duration_ms: Int
     struct Devices: Decodable {
         let cpu, mps: Bool
-        // The current engine resolves "auto" to CPU, even when MPS is available.
-        var choices: [String] {
-            (cpu ? ["auto", "cpu"] : []) + (mps ? ["mps"] : [])
-        }
-
         func accepts(_ choice: String) -> Bool {
             switch choice {
             case "cpu": return cpu
@@ -289,7 +270,7 @@ enum AVistaWire {
             body["device"] = device
             body["num_beams"] = 5
             body["max_new_tokens"] = 256
-            body["deadline_ms"] = clip.deadlineMS
+            body["deadline_ms"] = AVistaSpec.deadlineMS
         } else if !["hello", "shutdown"].contains(kind) || clip != nil {
             throw AVistaFault.malformed
         }

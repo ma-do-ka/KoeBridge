@@ -66,7 +66,7 @@ extension AVistaFault {
     // Never persist arbitrary peer messages, Error descriptions or result text.
     var recognitionCode: String {
         switch kind {
-        case .remote: return wireCode ?? "internal"
+        case .remote: return "remote"
         case .timeout: return "timeout"
         case .processDied: return "process_died"
         case .oversized: return "oversized"
