@@ -440,9 +440,10 @@ final class AVistaLab: ObservableObject {
                 lease = controller
                 try await operations.record(capture)
                 guard state.current(token), live else { return }
-                guard let mode = capture.frameRateMode else { throw AVistaFault.capture }
-                frameRateMode = mode
-                DiagnosticLog.record(mode.diagnostic)
+                if let mode = capture.frameRateMode {
+                    frameRateMode = mode
+                    DiagnosticLog.record(mode.diagnostic)
+                }
                 set(.recording)
             } catch { fail(error, token: token) }
         }
