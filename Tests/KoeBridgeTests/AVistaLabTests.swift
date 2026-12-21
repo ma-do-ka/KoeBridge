@@ -639,7 +639,7 @@ struct AVistaLabTests {
             #expect(state.phase == phase)
             #expect(state.phase.allowsWindowClose { true })
         }
-        for phase in [AVistaSession.Phase.off, .setup, .connecting, .ready, .authorizing,
+        for phase in [AVistaSession.Phase.off, .setup, .connecting, .ready, .authorizing(.camera),
                       .preview, .result, .stopping, .failure(.cancelled)] {
             _ = state.enter(phase)
             #expect(state.phase.allowsWindowClose { false })
@@ -1478,7 +1478,7 @@ struct AVistaRetainedTakeTests {
         try await withPeer { lab, dir, manifest, export in
             try finish(lab, manifest, code)
             try await waitFor { if case .retained = lab.phase { return true }; return false }
-            #expect(lab.phase == .retained(code == "timeout" ? .timeout : .remote(code)))
+            #expect(lab.phase == .retained(code == "timeout" ? AVistaFault(.timeout, at: .transcribe) : AVistaFault(.remote, at: .transcribe, code: code)))
             #expect(lab.clip?.duration == 1_000)
             #expect(lab.result == nil && !lab.didRecognize && !lab.measurementFailed)
             let wav = try AVistaFiles.wav(pcm)
@@ -1526,7 +1526,7 @@ struct AVistaRetainedTakeTests {
         try await withPeer { lab, dir, manifest, export in
             try fm.removeItem(at: export)
             try finish(lab, manifest, "face_not_found")
-            try await waitFor { lab.phase == .retained(.remote("face_not_found")) }
+            try await waitFor { lab.phase == .retained(AVistaFault(.remote, at: .transcribe, code: "face_not_found")) }
             #expect(lab.measurementFailed && lab.result == nil)
             try fm.createDirectory(at: export, withIntermediateDirectories: false)
             try Data("success\n".utf8).write(to: manifest)
@@ -1546,7 +1546,7 @@ struct AVistaRetainedTakeTests {
         try await withPeer(measuring: false) { lab, dir, manifest, export in
             for discard in [true, false] {
                 try finish(lab, manifest, "face_not_found")
-                try await waitFor { lab.phase == .retained(.remote("face_not_found")) }
+                try await waitFor { lab.phase == .retained(AVistaFault(.remote, at: .transcribe, code: "face_not_found")) }
                 if discard {
                     lab.discardTake()
                     #expect(lab.phase == .ready)
@@ -1566,7 +1566,7 @@ struct AVistaRetainedTakeTests {
     @Test func missingVideoCannotReachPeerOnRetry() async throws {
         try await withPeer { lab, dir, manifest, export in
             try finish(lab, manifest, "face_not_found")
-            try await waitFor { lab.phase == .retained(.remote("face_not_found")) }
+            try await waitFor { lab.phase == .retained(AVistaFault(.remote, at: .transcribe, code: "face_not_found")) }
             try fm.removeItem(at: dir.appendingPathComponent("video.mp4"))
             lab.retryRecognition()
             try await waitFor { lab.phase == .retained(.badFile) }

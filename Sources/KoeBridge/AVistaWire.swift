@@ -69,6 +69,7 @@ struct AVistaFault: Error, Equatable {
 
     // Leaf operations supply their native context. Shared helpers are rebound by the calling operation.
     func at(_ stage: AVistaStage) -> Self { Self(kind, at: stage, code: remoteCode) }
+    var wireCode: String? { remoteCode }
     static let deniedCamera = Self(.deniedCamera, at: .preview)
     static let deniedMic = Self(.deniedMic, at: .record)
     static let cameraKey = Self(.cameraKey, at: .preview)

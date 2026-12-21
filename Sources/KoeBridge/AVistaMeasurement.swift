@@ -65,8 +65,8 @@ struct AVistaTakeMetadata: Codable, Equatable {
 extension AVistaFault {
     // Never persist arbitrary peer messages, Error descriptions or result text.
     var recognitionCode: String {
-        switch self {
-        case .remote(let code) where AVistaWire.codes.contains(code): return code
+        switch kind {
+        case .remote: return wireCode ?? "internal"
         case .timeout: return "timeout"
         case .processDied: return "process_died"
         case .oversized: return "oversized"

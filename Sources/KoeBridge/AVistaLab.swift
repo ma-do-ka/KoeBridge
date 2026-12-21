@@ -117,8 +117,8 @@ struct AVistaSession {
             case .finishing: return "収録を終了中"
             case .recognizing: return "このMacで認識中"
             case let .retained(error):
-                if error == .timeout { return "認識が制限時間を超えました。保持した録画で再認識できます。" }
-                if error == .teardown || error == .cleanup {
+                if error.kind == .timeout { return "認識が制限時間を超えました。保持した録画で再認識できます。" }
+                if error.kind == .teardown || error.kind == .cleanup {
                     return "停止または削除を確認できません。録画を保持しています。ラボの停止を再試行してください。"
                 }
                 return "認識できませんでした（\(error.recognitionCode)）。録画を保持しています。"
@@ -658,7 +658,7 @@ final class AVistaLab: ObservableObject {
                 set(.result)
             case .failure(let fault):
                 // Only a complete error response leaves a reusable protocol stream.
-                if case .remote = fault, child?.isRunning == true, hello != nil {
+                if fault.kind == .remote, child?.isRunning == true, hello != nil {
                     set(.retained(fault))
                     return
                 }
