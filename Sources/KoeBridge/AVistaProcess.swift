@@ -18,6 +18,8 @@ final class AVistaProcess {
         launchDevice = device
     }
 
+    var isRunning: Bool { task.isRunning && !stopping }
+
     private static func regular(_ file: URL) -> Bool {
         var st = stat()
         return file.isFileURL && file.path.hasPrefix("/") &&
@@ -69,7 +71,7 @@ final class AVistaProcess {
         let id = UUID()
         let line = try AVistaWire.request("transcribe", id: id, dir: root, clip: clip, device: device)
         mediaHandedOff = true
-        let data = try await exchange(line, ms: AVistaSpec.deadlineMS)
+        let data = try await exchange(line, ms: clip.deadlineMS)
         return try AVistaWire.requireLive(
             AVistaWire.result(data, id: id, hello: hello, selected: device), alive: task.isRunning)
     }

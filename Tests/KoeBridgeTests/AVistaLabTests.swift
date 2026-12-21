@@ -581,8 +581,25 @@ struct AVistaLabTests {
         #expect(obj["num_beams"] as? Int == 5 && obj["max_new_tokens"] as? Int == 256)
         #expect(obj["audio_format"] as? String == "wav_pcm_s16le_16000_mono")
         #expect(obj["audio_start_offset_ms"] as? Int == 3 && obj["video_start_offset_ms"] as? Int == 8)
-        #expect(obj["deadline_ms"] as? Int == 120000)
+        #expect(obj["deadline_ms"] as? Int == 61000)
         #expect(encoded.last == 10)
+    }
+    @Test func transcribeDeadlineMatchesWireForShortAndLongTakes() throws {
+        for (duration, expected) in [(1, 60_001), (5_000, 65_000), (30_000, 90_000),
+                                     (58_000, 118_000), (60_000, 120_000)] {
+            let take = AVistaClip(duration: duration, audioOffset: 0, videoOffset: 0, fps: 25)
+            let line = try AVistaWire.request("transcribe", id: id, dir: dir, clip: take)
+            let fields = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
+            #expect(take.deadlineMS == expected)
+            #expect(fields["deadline_ms"] as? Int == take.deadlineMS)
+            #expect(fields.count == 15)
+        }
+        for invalid in [0, 60_001, Int.max] {
+            let take = AVistaClip(duration: invalid, audioOffset: 0, videoOffset: 0, fps: 25)
+            #expect(throws: AVistaFault.sync) {
+                _ = try AVistaWire.request("transcribe", id: id, dir: dir, clip: take)
+            }
+        }
     }
     @Test func limitDuration() throws {
         try AVistaClip(duration: 60000, audioOffset: 0, videoOffset: 120, fps: 30).validate()
@@ -784,6 +801,239 @@ struct AVistaLabTests {
         try fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o644)],
                                       ofItemAtPath: executable.path)
         #expect(AVistaLab.discoverDefaultSidecar(in: root, fileManager: fileManager) == nil)
+    }
+}
+
+// Only hardware capture and the inference peer are synthetic. Use real process
+// pipes, PID files, leased media, JSON export, main-actor transitions and stop.
+@Suite(.serialized)
+@MainActor
+struct AVistaRetainedTakeTests {
+    private let fm = FileManager.default
+    private let pcm = Data(repeating: 0, count: 32_000)
+    private let movie = Data([0, 0, 0, 8, 102, 116, 121, 112])
+
+    private func waitFor(sourceLocation: SourceLocation = #_sourceLocation,
+                         _ condition: () -> Bool) async throws {
+        // Parallel suites share MainActor. Bound the test wait separately from the wire deadlines.
+        let end = ContinuousClock.now.advanced(by: .seconds(30))
+        while !condition(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(condition(), sourceLocation: sourceLocation)
+    }
+
+    private func withPeer(measuring: Bool = true, retryStarvedSetup: Bool = true,
+                          _ body: (AVistaLab, URL, URL, URL) async throws -> Void) async throws {
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        let sidecar = root.appendingPathComponent("sidecar")
+        let executable = sidecar.appendingPathComponent("avista_v1")
+        let manifest = sidecar.appendingPathComponent("MODEL_MANIFEST.json")
+        let export = root.appendingPathComponent("measurements")
+        try fm.createDirectory(at: sidecar, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: export, withIntermediateDirectories: false)
+        try Data().write(to: manifest)
+        let script = #"""
+        #!/bin/sh
+        trap 'exit 143' TERM
+        while IFS= read -r line; do
+            id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"request_id" *: *"([^"]+)".*/\1/')
+            case "$line" in
+                *'"hello"'*)
+                    printf 'H' >> "$7.calls"
+                    printf '{"protocol":1,"request_id":"%s","type":"result","sidecar_version":"1.0.0","model_id":"\#(AVistaSpec.model)","model_revision":"\#(AVistaSpec.revision)","model_sha256":"\#(AVistaSpec.weights)","offline":true,"max_duration_ms":60000,"devices":{"cpu":true,"mps":false}}\n' "$id"
+                    ;;
+                *'"shutdown"'*) exit 0 ;;
+                *'"transcribe"'*)
+                    printf 'T' >> "$7.calls"
+                    [ -s "$5/audio.wav" ] && [ -s "$5/video.mp4" ] || exit 1
+                    case "$line" in *'"deadline_ms":61000'*) ;; *) exit 1 ;; esac
+                    IFS= read -r mode < "$7"
+                    case "$mode" in
+                        success)
+                            printf '{"protocol":1,"request_id":"%s","type":"result","text":"","device":"cpu","model_revision":"\#(AVistaSpec.revision)","frames_total":25,"frames_mouth_detected":20,"sync_offset_ms":0,"timings_ms":{"load":1,"mouth":2,"preprocess":3,"inference":4,"total":10},"peak_rss_bytes":null,"warnings":[]}\n' "$id"
+                            ;;
+                        wait)
+                            : > "$7.waiting"
+                            n=0
+                            while [ "$n" -lt 500 ]; do /bin/sleep 0.02; n=$((n+1)); done
+                            exit 124
+                            ;;
+                        *)
+                            printf '{"protocol":1,"request_id":"%s","type":"error","code":"%s","safe_message":"do-not-export","retryable":true}\n' "$id" "$mode"
+                            if [ "$mode" = timeout ]; then exit 124; fi
+                            ;;
+                    esac
+                    ;;
+            esac
+        done
+        """#
+        try Data(script.utf8).write(to: executable)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let lab = AVistaLab(sidecarRoot: root, temporaryDirectory: root, unlocked: { true },
+                            measurementFolder: { export })
+        lab.enable()
+        lab.measurementMode = measuring
+        lab.connect()
+        do {
+            var lastPoll = ContinuousClock.now
+            var longestGap = Duration.zero
+            try await waitFor {
+                let now = ContinuousClock.now
+                longestGap = max(longestGap, now - lastPoll)
+                lastPoll = now
+                if case .failure = lab.phase { return true }
+                return lab.phase == .ready
+            }
+            // A delayed MainActor can miss the entire hello window even with a reply in the pipe.
+            // Recreate only that fixture once, before any take. Never replay the test body.
+            if retryStarvedSetup, longestGap >= .milliseconds(AVistaSpec.helloMS), lab.phase == .failure(.timeout) {
+                let calls = try String(contentsOf: manifest.appendingPathExtension("calls"), encoding: .utf8)
+                try #require(calls == "H")
+                lab.stop()
+                try await waitFor { lab.phase == .off }
+                print("AVista test setup: MainActor poll gap \(longestGap), restarting peer once")
+                return try await withPeer(measuring: measuring, retryStarvedSetup: false, body)
+            }
+            try #require(lab.phase == .ready)
+            let dirs = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.hasPrefix(AVistaFiles.prefix) }
+            let dir = try #require(dirs.first)
+            try await body(lab, dir, manifest, export)
+            lab.stop()
+            try await waitFor { lab.phase == .off }
+            #expect(!fm.fileExists(atPath: dir.path))
+        } catch where lab.phase != .off {
+            lab.stop()
+            try? await waitFor { lab.phase == .off }
+            throw error
+        }
+    }
+
+    private func finish(_ lab: AVistaLab, _ manifest: URL, _ mode: String) throws {
+        try Data((mode + "\n").utf8).write(to: manifest)
+        lab.finishTake { files in
+            try files.writeWAV(pcm)
+            try movie.write(to: files.video)
+            try AVistaFiles.protect(files.video)
+            return AVistaClip(duration: 1_000, audioOffset: 0, videoOffset: 0, fps: 25)
+        }
+    }
+
+    @Test(arguments: ["face_not_found", "timeout"])
+    func failedSilentTakeThenSuccess(_ code: String) async throws {
+        try await withPeer { lab, dir, manifest, export in
+            try finish(lab, manifest, code)
+            try await waitFor { if case .retained = lab.phase { return true }; return false }
+            #expect(lab.phase == .retained(code == "timeout" ? .timeout : .remote(code)))
+            #expect(lab.clip?.duration == 1_000)
+            #expect(lab.result == nil && !lab.didRecognize && !lab.measurementFailed)
+            let wav = try AVistaFiles.wav(pcm)
+            try AVistaFiles.sweep(in: dir.deletingLastPathComponent())
+            #expect(try Data(contentsOf: dir.appendingPathComponent("audio.wav")) == wav)
+            #expect(try Data(contentsOf: dir.appendingPathComponent("video.mp4")) == movie)
+            let pair = try fm.contentsOfDirectory(at: export, includingPropertiesForKeys: nil)
+            #expect(pair.count == 2)
+            let json = try #require(pair.first { $0.pathExtension == "json" })
+            let bytes = try Data(contentsOf: json)
+            let meta = try JSONDecoder().decode(AVistaTakeMetadata.self, from: bytes)
+            #expect(json.lastPathComponent == "take-\(meta.take_id).json")
+            #expect(meta.error_code == code && meta.duration_ms == 1_000)
+            let fields = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            #expect(Set(fields.keys) == ["take_id", "exported_at", "duration_ms", "audio_offset_ms",
+                                         "video_offset_ms", "fps", "error_code"])
+            #expect(try Data(contentsOf: json.deletingPathExtension().appendingPathExtension("wav")) == wav)
+
+            try Data("success\n".utf8).write(to: manifest)
+            lab.retryRecognition()
+            #expect(lab.phase == .recognizing)
+            lab.retryRecognition()
+            try await waitFor { lab.phase == .result }
+            #expect(lab.result != nil && lab.didRecognize && !lab.measurementFailed)
+            #expect(try fm.contentsOfDirectory(atPath: dir.path) == [AVistaFiles.pidName])
+            #expect(try fm.contentsOfDirectory(atPath: export.path).count == 2)
+            #expect(try Data(contentsOf: json) == bytes)
+            let calls = try String(contentsOf: manifest.appendingPathExtension("calls"), encoding: .utf8)
+            #expect(calls == (code == "timeout" ? "HTHT" : "HTT"))
+        }
+    }
+
+    @Test func exportFailureDoesNotHideSuccessOrSkipDeletion() async throws {
+        try await withPeer { lab, dir, manifest, export in
+            try fm.removeItem(at: export)
+            try Data().write(to: export) // ENOTDIR from the real export path
+            try finish(lab, manifest, "success")
+            try await waitFor { lab.phase == .result }
+            #expect(lab.measurementFailed && lab.result != nil && lab.didRecognize)
+            #expect(try fm.contentsOfDirectory(atPath: dir.path) == [AVistaFiles.pidName])
+        }
+    }
+
+    @Test func retryRestoresFailedExportWithoutReplacingInitialError() async throws {
+        try await withPeer { lab, dir, manifest, export in
+            try fm.removeItem(at: export)
+            try finish(lab, manifest, "face_not_found")
+            try await waitFor { lab.phase == .retained(.remote("face_not_found")) }
+            #expect(lab.measurementFailed && lab.result == nil)
+            try fm.createDirectory(at: export, withIntermediateDirectories: false)
+            try Data("success\n".utf8).write(to: manifest)
+            lab.retryRecognition()
+            try await waitFor { lab.phase == .result }
+            #expect(!lab.measurementFailed && lab.result != nil)
+            let pair = try fm.contentsOfDirectory(at: export, includingPropertiesForKeys: nil)
+            #expect(pair.count == 2)
+            let json = try #require(pair.first { $0.pathExtension == "json" })
+            let meta = try JSONDecoder().decode(AVistaTakeMetadata.self, from: Data(contentsOf: json))
+            #expect(meta.error_code == "face_not_found" && meta.timing_total_ms == nil)
+            #expect(try fm.contentsOfDirectory(atPath: dir.path) == [AVistaFiles.pidName])
+        }
+    }
+
+    @Test func discardAndStopRemoveRetainedTakesWithoutMeasurement() async throws {
+        try await withPeer(measuring: false) { lab, dir, manifest, export in
+            for discard in [true, false] {
+                try finish(lab, manifest, "face_not_found")
+                try await waitFor { lab.phase == .retained(.remote("face_not_found")) }
+                if discard {
+                    lab.discardTake()
+                    #expect(lab.phase == .ready)
+                    #expect(try fm.contentsOfDirectory(atPath: dir.path) == [AVistaFiles.pidName])
+                } else {
+                    lab.stop()
+                    try await waitFor { lab.phase == .off }
+                    #expect(!fm.fileExists(atPath: dir.path))
+                }
+                lab.retryRecognition()
+                #expect(lab.clip == nil && lab.phase != .recognizing)
+            }
+            #expect(try fm.contentsOfDirectory(atPath: export.path).isEmpty)
+        }
+    }
+
+    @Test func missingVideoCannotReachPeerOnRetry() async throws {
+        try await withPeer { lab, dir, manifest, export in
+            try finish(lab, manifest, "face_not_found")
+            try await waitFor { lab.phase == .retained(.remote("face_not_found")) }
+            try fm.removeItem(at: dir.appendingPathComponent("video.mp4"))
+            lab.retryRecognition()
+            try await waitFor { lab.phase == .retained(.badFile) }
+            #expect(try String(contentsOf: manifest.appendingPathExtension("calls"), encoding: .utf8) == "HT")
+            #expect(try fm.contentsOfDirectory(atPath: export.path).count == 2)
+            lab.discardTake()
+            try await waitFor { lab.phase == .off }
+            #expect(!fm.fileExists(atPath: dir.path))
+        }
+    }
+
+    @Test func leaveWhileWaitingCancelsWithoutExport() async throws {
+        try await withPeer { lab, dir, manifest, export in
+            try finish(lab, manifest, "wait")
+            try await waitFor { fm.fileExists(atPath: manifest.path + ".waiting") }
+            lab.leave()
+            try await waitFor { lab.phase == .off }
+            #expect(!fm.fileExists(atPath: dir.path))
+            #expect(lab.result == nil && lab.clip == nil)
+            #expect(try fm.contentsOfDirectory(atPath: export.path).isEmpty)
+        }
     }
 }
 #endif

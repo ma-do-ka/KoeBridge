@@ -9,39 +9,75 @@ struct AVistaTakeMetadata: Codable, Equatable {
     let audio_offset_ms: Int
     let video_offset_ms: Int
     let fps: Double
-    let frames_total: Int
-    let frames_mouth_detected: Int
-    let sync_offset_ms: Double
-    let device: String
-    let model_revision: String
-    let timing_load_ms: Double
-    let timing_mouth_ms: Double
-    let timing_preprocess_ms: Double
-    let timing_inference_ms: Double
-    let timing_total_ms: Double
+    let error_code: String?
+    let frames_total: Int?
+    let frames_mouth_detected: Int?
+    let sync_offset_ms: Double?
+    let device: String?
+    let model_revision: String?
+    let timing_load_ms: Double?
+    let timing_mouth_ms: Double?
+    let timing_preprocess_ms: Double?
+    let timing_inference_ms: Double?
+    let timing_total_ms: Double?
     let peak_rss_bytes: Int?
 
     static func make(takeID: UUID, clip: AVistaClip, result: AVistaResult,
                      exportedAt: String) -> AVistaTakeMetadata {
-        AVistaTakeMetadata(
+        make(takeID: takeID, clip: clip, outcome: .success(result), exportedAt: exportedAt)
+    }
+
+    static func make(takeID: UUID, clip: AVistaClip, outcome: Result<AVistaResult, AVistaFault>,
+                     exportedAt: String) -> AVistaTakeMetadata {
+        let result: AVistaResult?
+        let code: String?
+        switch outcome {
+        case .success(let answer):
+            result = answer
+            code = nil
+        case .failure(let fault):
+            result = nil
+            code = fault.recognitionCode
+        }
+        return AVistaTakeMetadata(
             take_id: takeID.uuidString.lowercased(),
             exported_at: exportedAt,
             duration_ms: clip.duration,
             audio_offset_ms: clip.audioOffset,
             video_offset_ms: clip.videoOffset,
             fps: clip.fps,
-            frames_total: result.frames_total,
-            frames_mouth_detected: result.frames_mouth_detected,
-            sync_offset_ms: result.sync_offset_ms,
-            device: result.device,
-            model_revision: result.model_revision,
-            timing_load_ms: result.timings_ms.load,
-            timing_mouth_ms: result.timings_ms.mouth,
-            timing_preprocess_ms: result.timings_ms.preprocess,
-            timing_inference_ms: result.timings_ms.inference,
-            timing_total_ms: result.timings_ms.total,
-            peak_rss_bytes: result.peak_rss_bytes
+            error_code: code,
+            frames_total: result?.frames_total,
+            frames_mouth_detected: result?.frames_mouth_detected,
+            sync_offset_ms: result?.sync_offset_ms,
+            device: result?.device,
+            model_revision: result?.model_revision,
+            timing_load_ms: result?.timings_ms.load,
+            timing_mouth_ms: result?.timings_ms.mouth,
+            timing_preprocess_ms: result?.timings_ms.preprocess,
+            timing_inference_ms: result?.timings_ms.inference,
+            timing_total_ms: result?.timings_ms.total,
+            peak_rss_bytes: result?.peak_rss_bytes
         )
+    }
+}
+
+extension AVistaFault {
+    // Never persist arbitrary peer messages, Error descriptions or result text.
+    var recognitionCode: String {
+        switch self {
+        case .remote(let code) where AVistaWire.codes.contains(code): return code
+        case .timeout: return "timeout"
+        case .processDied: return "process_died"
+        case .oversized: return "oversized"
+        case .malformed: return "malformed"
+        case .badFile: return "bad_file"
+        case .teardown: return "teardown"
+        case .cleanup: return "cleanup"
+        case .sync: return "sync_invalid"
+        case .cancelled: return "cancelled"
+        default: return "internal"
+        }
     }
 }
 

@@ -19,7 +19,7 @@ struct SettingsAVistaPage: View {
                 } else {
                     status(lab.phase.label)
                 }
-                Text("カメラはプレビュー開始後、マイクは録画操作後に使います。最長60秒。音声と映像は処理後に削除します。")
+                Text("カメラはプレビュー開始後、マイクは録画操作後に使います。最長60秒。認識に失敗した録画は再認識のため一時保持し、成功・破棄・停止時に削除します。")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if lab.configurable { configuration }
                 if let h = lab.hello { connection(h) }
@@ -36,6 +36,10 @@ struct SettingsAVistaPage: View {
                         .accessibilityLabel("カメラのプレビュー")
                 }
                 controls
+                if lab.measurementFailed {
+                    Label(AVistaFault.measurement.message, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
                 if let result = lab.result { output(result) }
             }
             .padding(18)
@@ -49,7 +53,7 @@ struct SettingsAVistaPage: View {
     private var symbol: String {
         switch lab.phase {
         case .recording: return "record.circle.fill"
-        case .failure: return "exclamationmark.triangle"
+        case .failure, .retained: return "exclamationmark.triangle"
         case .result: return "checkmark.circle"
         default: return "video"
         }
@@ -95,9 +99,9 @@ struct SettingsAVistaPage: View {
                 Text("機器の確認では認識プロセスを一度起動して停止します。自動で使う場合は確認を省略できます。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Toggle("測定モード（削除前に音声と数値メタデータを測定フォルダへ保存）", isOn: $lab.measurementMode)
+            Toggle("測定モード（音声と測定情報を保存）", isOn: $lab.measurementMode)
                 .disabled(!lab.configurable)
-            Text("測定モードでは音声が測定フォルダに残ります。通常は処理後に削除します。")
+            Text("失敗時も音声と初回のエラーコードが測定フォルダに残ります。再認識は別の録画として数えません。映像と認識本文は保存しません。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -165,6 +169,8 @@ struct SettingsAVistaPage: View {
                     Button("録画開始") { lab.record(controller) }
                 case .recording:
                     Button("録画を終了して認識") { lab.finish() }
+                case .retained:
+                    Button("再認識") { lab.retryRecognition() }
                 case .failure:
                     Button("停止状態に戻す") { lab.stop() }
                 default:
@@ -173,6 +179,9 @@ struct SettingsAVistaPage: View {
             }.buttonStyle(.borderedProminent)
             switch lab.phase {
             case .off, .failure, .stopping: EmptyView()
+            case .retained:
+                Button("録画を破棄", role: .destructive) { lab.discardTake() }
+                Button("ラボを停止") { lab.stop() }
             case .setup, .ready, .result:
                 Button("ラボを停止") { lab.stop() }
             default:
