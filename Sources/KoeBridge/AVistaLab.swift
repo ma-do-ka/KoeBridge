@@ -230,7 +230,7 @@ final class AVistaLab: ObservableObject {
             do {
                 let space = try AVistaFiles(base: temporaryDirectory)
                 files = space
-                let runner = newChild(in: space)
+                let runner = newChild(in: space, device: requested)
                 let h = try await runner.start(executable: executable, manifest: manifest)
                 guard state.current(token) else { return }
                 if checkDevicesOnly {
@@ -250,8 +250,8 @@ final class AVistaLab: ObservableObject {
             } catch { fail(error, token: token) }
         }
     }
-    private func newChild(in files: AVistaFiles) -> AVistaProcess {
-        let runner = AVistaProcess(root: files.dir)
+    private func newChild(in files: AVistaFiles, device: String) -> AVistaProcess {
+        let runner = AVistaProcess(root: files.dir, device: device)
         child = runner
         runner.onExit = { [weak self, weak runner] in
             guard let self, let runner, self.child === runner else { return }
@@ -388,6 +388,7 @@ final class AVistaLab: ObservableObject {
     private func recognize(_ info: AVistaClip, in files: AVistaFiles, firstAttempt: Bool) {
         let token = state.enter(.recognizing)
         Task {
+            let takeDevice = device
             guard currentTake(token) else { return }
             let outcome: Result<AVistaResult, AVistaFault>
             do {
@@ -399,7 +400,7 @@ final class AVistaLab: ObservableObject {
                     guard currentTake(token) else { return }
                     try files.removeStoppedPID()
                     guard let executable, let manifest else { throw AVistaFault.badFile }
-                    let runner = newChild(in: files)
+                    let runner = newChild(in: files, device: takeDevice)
                     let h = try await runner.start(executable: executable, manifest: manifest)
                     guard currentTake(token) else { return }
                     hello = h
