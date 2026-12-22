@@ -37,6 +37,7 @@ final class RecordingPipeline {
     }
 
     func open(_ consent: RecordConsent) async throws {
+        try store.validateDirectory(store.sessions)
         let token = generation
         let anchor = RecordTime.now()
         let devices = try await source.open()
@@ -51,6 +52,7 @@ final class RecordingPipeline {
 
     func begin() throws {
         guard session != nil, start == nil else { throw RecordFailure.invalid }
+        try store.validateDirectory(store.root)
         let url = store.root.appendingPathComponent(".\(UUID().uuidString).mp4")
         let anchor = RecordTime.now()
         movie = url
@@ -62,7 +64,7 @@ final class RecordingPipeline {
         let token = generation
         guard let s = session, let anchor = start, let movie else { throw RecordFailure.invalid }
         defer {
-            try? store.fm.removeItem(at: movie)
+            try? removeMovie(movie)
             if token == generation { self.movie = nil; start = nil }
         }
         let media = try await source.finish()
@@ -74,15 +76,20 @@ final class RecordingPipeline {
             devices: s.devices, consentID: s.consent.id, label: label, cadence: .measure(media.frames),
             frameCount: media.frames.count, version: version, build: build)
         try store.save(m, frames: media.frames, pcm: media.pcm, video: media.video, asr: asr)
-        if store.fm.fileExists(atPath: movie.path) { try store.fm.removeItem(at: movie) }
+        try removeMovie(movie)
         try store.prune()
         guard store.fm.fileExists(atPath: try store.folder(s.id).path) else { throw RecordFailure.storage }
+    }
+
+    private func removeMovie(_ url: URL) throws {
+        try store.validateDirectory(store.root)
+        if store.fm.fileExists(atPath: url.path) { try store.fm.removeItem(at: url) }
     }
 
     func close() {
         generation = UUID()
         source.close()
-        if let movie { try? store.fm.removeItem(at: movie) }
+        if let movie { try? removeMovie(movie) }
         movie = nil
         start = nil
         session = nil

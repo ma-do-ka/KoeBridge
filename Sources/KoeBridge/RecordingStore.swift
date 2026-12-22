@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import Darwin
 import KoeBridgeCore
 
 struct RecordTime: Codable, Equatable {
@@ -72,12 +73,35 @@ struct RecordingStore {
     var sessions: URL { root.appendingPathComponent("sessions") }
     var indexURL: URL { root.appendingPathComponent("index.jsonl") }
 
+    // Check each existing prefix before creating anything. Resolving just the
+    // final URL misses redirects when the last component does not exist yet.
+    func validateDirectory(_ url: URL) throws {
+        var path = ""
+        for component in url.path.split(separator: "/") {
+            guard component != ".", component != ".." else { throw RecordFailure.storage }
+            path += "/" + String(component)
+            var info = stat()
+            guard lstat(path, &info) == 0 else {
+                if errno == ENOENT { continue }
+                throw RecordFailure.storage
+            }
+            // macOS temporary directories may use these system aliases.
+            if (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) { continue }
+            guard path == "/var" || path == "/tmp" else { throw RecordFailure.storage }
+            let target = try fm.destinationOfSymbolicLink(atPath: path)
+            guard target == "private" + path || target == "/private" + path else { throw RecordFailure.storage }
+            path = "/private" + path
+            try validateDirectory(URL(fileURLWithPath: path, isDirectory: true))
+        }
+    }
     func directory(_ url: URL) throws {
+        try validateDirectory(url)
         try fm.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        guard try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw RecordFailure.storage }
+        try validateDirectory(url)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
     }
     func write(_ data: Data, _ url: URL) throws {
+        try validateDirectory(url.deletingLastPathComponent())
         let temp = url.deletingLastPathComponent().appendingPathComponent("." + UUID().uuidString)
         guard fm.createFile(atPath: temp.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw RecordFailure.storage }
         defer { try? fm.removeItem(at: temp) }
@@ -98,10 +122,14 @@ struct RecordingStore {
     }
     func folder(_ id: String) throws -> URL {
         guard !id.isEmpty, !id.contains("/"), !id.contains("\0"), id != ".", id != ".." else { throw RecordFailure.invalid }
-        return sessions.appendingPathComponent(id)
+        let url = sessions.appendingPathComponent(id)
+        try validateDirectory(url)
+        return url
     }
     func take(_ key: RecordKey) throws -> URL {
-        try folder(key.session).appendingPathComponent("takes/\(key.take)")
+        let url = try folder(key.session).appendingPathComponent("takes/\(key.take)")
+        try validateDirectory(url)
+        return url
     }
     func create(_ session: RecordSession) throws {
         try directory(root)

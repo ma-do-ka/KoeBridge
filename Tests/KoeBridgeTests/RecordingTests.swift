@@ -85,9 +85,11 @@ extension RecordingTests {
     }
 }
 private final class SyntheticSource: RecordingSource {
+    var opens = 0
     var running = false
     var start: RecordTime?
     func open() async throws -> RecordDevices {
+        opens += 1
         running = true
         return .init(camera: "fake", cameraID: "0", microphone: "fake")
     }
@@ -108,6 +110,76 @@ extension RecordingTests {
             return RecordASR(start: t, end: t, final: nil, partials: [], errorKind: "timeout")
         }
     }
+    @MainActor func testRedirectedAncestorRejectedBeforeCapture() async throws {
+        let fm = store.fm
+        let support = store.root.appendingPathComponent("Application Support")
+        let outside = store.root.appendingPathComponent("outside")
+        let parent = support.appendingPathComponent("KoeBridge")
+        let target = RecordingStore(root: parent.appendingPathComponent("RecordingMode"))
+        try fm.createDirectory(at: support, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: false)
+        try fm.createSymbolicLink(at: parent, withDestinationURL: outside)
+        let source = SyntheticSource()
+        let p = RecordingPipeline(store: target, source: source, version: "test", build: "0",
+                                  recognize: pipeline(source).recognize)
+        defer { p.close() }
+        let consent = RecordConsent(id: UUID(), accepted: .now(), version: "test")
+        do {
+            try await p.open(consent)
+            XCTFail("redirected session opened")
+        } catch RecordFailure.storage {}
+        XCTAssertEqual(source.opens, 0)
+        XCTAssertThrowsError(try target.directory(target.root))
+        XCTAssertThrowsError(try target.prune())
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: outside.path).isEmpty)
+
+        try fm.removeItem(at: parent)
+        try await p.open(consent)
+        try p.begin()
+        try await p.finish(number: 1, label: nil)
+        XCTAssertEqual(source.opens, 1)
+        XCTAssertEqual(try target.inspect().takes, 1)
+    }
+
+    private func leftovers(modified: Date) throws -> [URL] {
+        let stage = store.root.appendingPathComponent("." + UUID().uuidString)
+        let movie = store.root.appendingPathComponent("." + UUID().uuidString + ".mp4")
+        try store.directory(stage)
+        try store.write(Data(count: 512), stage.appendingPathComponent("video.mp4"))
+        try store.write(Data(count: 512), movie)
+        for url in [stage, movie] {
+            try store.fm.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+        }
+        return [stage, movie]
+    }
+
+    func testOrphansBeforeSessionEviction() throws {
+        let kept = try session()
+        try store.protect(kept.id, true)
+        let normal = try session("2026-04-03T00:00:00.000Z")
+        let now = try XCTUnwrap(RecordTime.iso.date(from: normal.start.wall_iso))
+        let unrelated = store.root.appendingPathComponent(".unrelated.mp4")
+        try store.write(Data([1]), unrelated)
+        let limit = try store.size(store.root)
+        let old = try leftovers(modified: now.addingTimeInterval(-91 * 86400))
+        let recent = try leftovers(modified: now.addingTimeInterval(-86400))
+        try store.prune(now: now)
+        for url in old { XCTAssertFalse(store.fm.fileExists(atPath: url.path)) }
+        for url in recent { XCTAssertTrue(store.fm.fileExists(atPath: url.path)) }
+        try store.prune(now: now, limit: limit)
+        for url in recent { XCTAssertFalse(store.fm.fileExists(atPath: url.path)) }
+        XCTAssertTrue(store.fm.fileExists(atPath: unrelated.path))
+        XCTAssertEqual(try store.catalog().map(\.id), [kept.id, normal.id])
+        XCTAssertEqual(try store.catalog().first?.protected, true)
+    }
+
+    func testOrphansWithoutSessions() throws {
+        let now = Date()
+        let items = try leftovers(modified: now.addingTimeInterval(-91 * 86400))
+        try store.prune(now: now)
+        for url in items { XCTAssertFalse(store.fm.fileExists(atPath: url.path)) }
+    }
+
     @MainActor func testSyntheticCapture() async throws {
         let source = SyntheticSource()
         let p = pipeline(source)
