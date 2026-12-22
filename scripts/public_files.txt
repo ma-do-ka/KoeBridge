@@ -475,3 +475,5 @@ scripts/update_from_release.sh
 scripts/validate_update_feed.py
 scripts/verify_and_build.sh
 scripts/verify_development_archive.sh
+Sources/KoeBridge/RecordingStore.swift
+Tests/KoeBridgeTests/RecordingTests.swift
