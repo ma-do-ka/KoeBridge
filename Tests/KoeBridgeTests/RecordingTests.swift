@@ -122,4 +122,35 @@ extension RecordingTests {
         XCTAssertEqual(a.errorKind, "timeout")
     }
 }
+extension RecordingTests {
+    @MainActor func testActivation() async throws {
+        let source = SyntheticSource()
+        let ui = RecordingMode(pipeline: pipeline(source))
+        XCTAssertNil(ui.open())
+        ui.request()
+        ui.confirm(false)
+        XCTAssertEqual(ui.phase, .off)
+        ui.request()
+        ui.confirm(true)
+        XCTAssertFalse(source.running)
+        await ui.open()?.value
+        XCTAssertTrue(source.running)
+        XCTAssertTrue(ui.active)
+        ui.begin()
+        XCTAssertEqual(ui.phase, .taking)
+        await ui.finish()?.value
+        XCTAssertEqual(ui.count, 1)
+        ui.stop()
+        XCTAssertFalse(source.running)
+        await ui.open()?.value
+        ui.begin()
+        let pending = ui.finish()
+        ui.disable()
+        await pending?.value
+        XCTAssertFalse(ui.active)
+        XCTAssertFalse(source.running)
+        XCTAssertNil(ui.open())
+        XCTAssertEqual(try store.inspect().takes, 1)
+    }
+}
 #endif

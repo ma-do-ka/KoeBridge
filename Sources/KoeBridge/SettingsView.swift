@@ -220,6 +220,7 @@ struct SettingsView: View {
             // A page that is about to disappear must not keep capturing audio
             // without any visible controls.
             DeveloperToolsRelockAction.cancelRecordingIfActive(benchRecorder)
+            RecordingMode.shared.relock()
             // Re-locking hides the page even while it is open and strips it
             // from Back/Forward history, not just from the selection.
             navigation.pruneUnavailable(
@@ -435,6 +436,7 @@ struct SettingsView: View {
                             if developerToolsUnlocked {
                                 Divider().padding(.horizontal, 16)
                                 sidebarGroup("開発ツール", pages: [.bench, .avista])
+                                Button("記録モード") { RecordingMode.shared.show() }.padding(.horizontal, 16)
                             }
                         } else {
                             let results = matches

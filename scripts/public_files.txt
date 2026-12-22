@@ -482,3 +482,4 @@ Sources/KoeBridge/RecordingRetention.swift
 Sources/KoeBridge/RecordingResearch.swift
 Sources/KoeBridge/RecordingCapture.swift
 Sources/KoeBridge/RecordingPipeline.swift
+Sources/KoeBridge/RecordingMode.swift
