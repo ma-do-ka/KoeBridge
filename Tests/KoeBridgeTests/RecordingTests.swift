@@ -84,4 +84,42 @@ extension RecordingTests {
         XCTAssertFalse(store.fm.fileExists(atPath: folder.path))
     }
 }
+private final class SyntheticSource: RecordingSource {
+    var running = false
+    var start: RecordTime?
+    func open() async throws -> RecordDevices {
+        running = true
+        return .init(camera: "fake", cameraID: "0", microphone: "fake")
+    }
+    func begin(_ anchor: RecordTime, movie: URL) throws { start = anchor }
+    func finish() async throws -> RecordMedia {
+        guard let start else { throw RecordFailure.invalid }
+        let frames = try [0,1,2].map { try start.frame($0, pts: start.mono_ns + Int64($0)*40_000_000, dropped: $0 == 1) }
+        return RecordMedia(frames: frames, video: Data([1,2]), pcm: Data(count: 3200), audioNS: start.mono_ns)
+    }
+    func close() { running = false }
+}
+
+extension RecordingTests {
+    @MainActor private func pipeline(_ source: SyntheticSource) -> RecordingPipeline {
+        RecordingPipeline(store: store, source: source, version: "test", build: "0") { pcm in
+            XCTAssertEqual(pcm.count, 3200)
+            let t = try! RecordTime.now().at(RecordTime.now().mono_ns + 200_000_000)
+            return RecordASR(start: t, end: t, final: nil, partials: [], errorKind: "timeout")
+        }
+    }
+    @MainActor func testSyntheticCapture() async throws {
+        let source = SyntheticSource()
+        let p = pipeline(source)
+        try await p.open(.init(id: UUID(), accepted: .now(), version: "test"))
+        try p.begin()
+        try await p.finish(number: 1, label: "synthetic")
+        p.close()
+        XCTAssertFalse(source.running)
+        XCTAssertEqual(try store.inspect().failed, 1)
+        let keys: [RecordKey] = try store.rows(store.indexURL)
+        let a: RecordASR = try store.read(store.take(XCTUnwrap(keys.first)).appendingPathComponent("asr.json"))
+        XCTAssertEqual(a.errorKind, "timeout")
+    }
+}
 #endif
