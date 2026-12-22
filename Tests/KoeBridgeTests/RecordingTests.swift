@@ -59,4 +59,29 @@ extension RecordingTests {
         }
     }
 }
+extension RecordingTests {
+    func testCorpus() throws {
+        let s = try session()
+        let frames = try [0,40,80,200].enumerated().map { try s.start.frame($0.offset, pts: Int64($0.element)*1_000_000, dropped: false) }
+        let end = try s.start.at(250_000_000)
+        let key = RecordKey(session: s.id, take: 1)
+        let m = RecordManifest(key: key, start: s.start, audioStart: s.start, audioEnd: end, devices: s.devices,
+            consentID: s.consent.id, label: nil, cadence: .measure(frames), frameCount: frames.count, version: "test", build: "0")
+        let a = RecordASR(start: end, end: end, final: nil, partials: [], errorKind: "empty")
+        try store.save(m, frames: frames, pcm: Data(count: 8000), video: Data([1]), asr: a)
+        let folder = try store.take(key)
+        XCTAssertEqual(try store.read(folder.appendingPathComponent("manifest.json")) as RecordManifest, m)
+        XCTAssertEqual(try store.read(folder.appendingPathComponent("asr.json")) as RecordASR, a)
+        XCTAssertEqual(try store.inspect().failed, 1)
+        XCTAssertEqual(try store.inspect().gaps, 1)
+        let file = folder.appendingPathComponent("frames.jsonl")
+        try store.write(store.lines(Array(frames.reversed())), file)
+        XCTAssertThrowsError(try store.inspect())
+        try store.fm.removeItem(at: file)
+        XCTAssertThrowsError(try store.inspect())
+        try store.delete(s.id, number: 1)
+        XCTAssertEqual(try store.inspect().takes, 0)
+        XCTAssertFalse(store.fm.fileExists(atPath: folder.path))
+    }
+}
 #endif

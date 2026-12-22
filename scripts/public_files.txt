@@ -479,3 +479,4 @@ Sources/KoeBridge/RecordingStore.swift
 Tests/KoeBridgeTests/RecordingTests.swift
 Sources/KoeBridge/RecordingClock.swift
 Sources/KoeBridge/RecordingRetention.swift
+Sources/KoeBridge/RecordingResearch.swift
