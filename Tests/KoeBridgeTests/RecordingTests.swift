@@ -25,4 +25,17 @@ final class RecordingTests: XCTestCase {
         }
     }
 }
+extension RecordingTests {
+    func testHostTimeline() throws {
+        let start = try session().start
+        let rows = try [0,40,80,240].enumerated().map { try start.frame($0.offset, pts: Int64($0.element)*1_000_000, dropped: false) }
+        XCTAssertEqual(rows.last?.wall_iso, "2026-01-01T00:00:00.240Z")
+        XCTAssertTrue(RecordCadence.measure(Array(rows.prefix(3))).passed)
+        let stats = RecordCadence.measure(rows)
+        XCTAssertFalse(stats.passed)
+        XCTAssertEqual(stats.gaps, 1)
+        XCTAssertEqual(stats.missingNS, 120_000_000)
+        XCTAssertThrowsError(try start.at(-1))
+    }
+}
 #endif
