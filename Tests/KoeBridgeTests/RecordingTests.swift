@@ -38,4 +38,25 @@ extension RecordingTests {
         XCTAssertThrowsError(try start.at(-1))
     }
 }
+extension RecordingTests {
+    func testRetentionMatrix() throws {
+        for (capacity, age) in [(true,false), (false,true), (true,true)] {
+            for protected in [false,true] {
+                let old = try session()
+                let next = try session("2026-01-02T00:00:00.000Z")
+                let recent = try session("2026-04-03T00:00:00.000Z")
+                try store.protect(old.id, protected)
+                let now = try XCTUnwrap(RecordTime.iso.date(from: recent.start.wall_iso))
+                let limit = try store.size(store.root) - (capacity ? 1 : 0)
+                try store.prune(now: age ? now : now.addingTimeInterval(-86400*10), limit: limit)
+                let ids = try store.catalog().map(\.id)
+                XCTAssertEqual(ids.contains(old.id), protected)
+                XCTAssertEqual(ids.contains(next.id), !age && !protected)
+                XCTAssertTrue(ids.contains(recent.id))
+                try store.deleteAll()
+                XCTAssertTrue(try store.catalog().isEmpty)
+            }
+        }
+    }
+}
 #endif
