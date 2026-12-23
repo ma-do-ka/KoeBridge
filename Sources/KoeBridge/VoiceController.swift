@@ -49,6 +49,11 @@ import KoeBridgeEngines
     @Published private(set) var overlayFeedback: OverlayFeedback = .hidden
     @Published private(set) var lastStartupSeconds: TimeInterval?
     @Published private(set) var lastStopToInputSeconds: TimeInterval?
+    private let settingsDefaults: UserDefaults
+    @Published var appleRecognitionMode: AppleRecognitionMode {
+        didSet { appleRecognitionMode.save(to: settingsDefaults) }
+    }
+
     @Published var requestedMode: RecognitionMode {
         didSet {
             UserDefaults.standard.set(requestedMode.rawValue, forKey: "engine")
@@ -601,7 +606,7 @@ import KoeBridgeEngines
         meetingRunning = true
         microphoneWarmKeeper.suspend(reason: "meeting")
         warmScheduleTask?.cancel(); prewarmer.shutdown()
-        let session = MeetingSession(engine: requestedMode, vocabulary: currentAudioVocabulary,
+        let session = MeetingSession(engine: requestedMode, appleRecognitionMode: appleRecognitionMode, vocabulary: currentAudioVocabulary,
             style: transcriptionStyle, japaneseHint: japaneseHint, apiKey: geminiKey,
             microphoneUID: MicrophoneDeviceStore.shared.selectedUID,
             amiVoiceKey: amiVoiceKey, amiVoiceEngine: amiVoiceEngine,
@@ -704,6 +709,7 @@ import KoeBridgeEngines
     }
     func replay(_ record: TranscriptRecord, engine: RecognitionMode) {
         cancelReplay()
+        let replayAppleMode = appleRecognitionMode
         replaySession.replay(engine: engine, started: {
             replayRecordID = record.id
             replayStatus = "音声から再文字起こし中…"
@@ -719,7 +725,7 @@ import KoeBridgeEngines
                 updateRetention: { revision in
                     if self.historyRevision == revision && self.retainedAudio.sweepIsReusable { self.updateRetentionStatus() } else { self.refreshRetainedAudio() }
                 },
-                makeLocal: self.makeLocalTranscriber,
+                makeLocal: { self.makeLocalTranscriber(mode: replayAppleMode) },
                 loadKey: self.loadKeyForUse(provider:),
                 vocabulary: { self.currentAudioVocabulary },
                 style: { self.transcriptionStyle },
@@ -777,12 +783,14 @@ import KoeBridgeEngines
     /// Presentation only: report a live fallback accurately; idle text names the OS default.
     var localBackendStatus: String {
         if let local = active?.local {
-            return local.requiresSpeechAuthorization
-                ? "使用中のローカル認識: SFSpeechRecognizer"
-                : "使用中のローカル認識: SpeechAnalyzer"
+            if local.requiresSpeechAuthorization { return "使用中のローカル認識: SFSpeechRecognizer" }
+            if #available(macOS 26, *), let analyzer = local as? SpeechAnalyzerTranscriber {
+                return "使用中のローカル認識: SpeechAnalyzer（\(analyzer.mode.label)）"
+            }
+            return "使用中のローカル認識: SpeechAnalyzer"
         }
         if #available(macOS 26, *) {
-            return "ローカル認識: SpeechAnalyzer（開始に失敗した場合はSFSpeechRecognizerへ切替）"
+            return "ローカル認識: SpeechAnalyzer（\(appleRecognitionMode.label)・開始に失敗した場合はSFSpeechRecognizerへ切替）"
         }
         return "ローカル認識: SFSpeechRecognizer"
     }
@@ -834,7 +842,7 @@ import KoeBridgeEngines
         var preparationLaunched: ((Task<Void, Never>) -> Void)?
         var loadKeyForUse: (@MainActor (CredentialProvider) -> String?)?
         var keyRegistered: (@MainActor (CredentialProvider) -> Bool)?
-        var makeLocalTranscriber: (@MainActor () -> LocalTranscribing)?
+        var makeLocalTranscriber: (@MainActor (AppleRecognitionMode) -> LocalTranscribing)?
         var makeAmiVoiceConnection: (@MainActor (String, AmiVoiceEngine, [String]) -> AmiVoiceWebSocketConnection)?
         var makeAmiVoiceConnectionWithProfile: (@MainActor (String, AmiVoiceEngine, [String], String?) -> AmiVoiceWebSocketConnection)?
     }
@@ -1000,8 +1008,8 @@ import KoeBridgeEngines
         return KeychainStore.loadForUse(provider: provider)
     }
 
-    private func makeLocalTranscriber() -> LocalTranscribing {
-        preparation.makeLocalTranscriber?() ?? LocalTranscriberFactory.make()
+    private func makeLocalTranscriber(mode: AppleRecognitionMode) -> LocalTranscribing {
+        preparation.makeLocalTranscriber?(mode) ?? LocalTranscriberFactory.make(mode: mode)
     }
 
     private func makeAmiVoiceConnectionInstance(apiKey: String, engine: AmiVoiceEngine, vocabulary: [String]) -> AmiVoiceWebSocketConnection {
@@ -1017,6 +1025,8 @@ import KoeBridgeEngines
 
     init(preparation: PreparationEnvironment? = nil, storageDirectory: URL? = nil,
          settingsDefaults: UserDefaults = .standard) {
+        self.settingsDefaults = settingsDefaults
+        appleRecognitionMode = AppleRecognitionMode.load(from: settingsDefaults)
         appProfilesStore = SettingsArray("appProfiles", defaults: settingsDefaults)
         protectedAppsStore = SettingsArray("protectedApps", defaults: settingsDefaults)
         snippetsStore = SettingsArray("snippets", defaults: settingsDefaults)
@@ -1291,7 +1301,8 @@ import KoeBridgeEngines
                                 japaneseHint: japaneseHint,
                                 vocabulary: selectedVocabulary,
                                 shouldPaste: preparation.shouldPaste ?? automaticPaste, options: options,
-                                normalizeJapaneseSpacing: normalizeJapaneseSpacing, snippets: snippets)
+                                normalizeJapaneseSpacing: normalizeJapaneseSpacing, snippets: snippets,
+                                appleRecognitionMode: appleRecognitionMode)
         take.retainAudioGeneration = retainAudioEnabled ? retentionGeneration : nil
         take.appBundleIdentifier = bundleIdentifier
         take.appProfileName = profile?.displayName
@@ -1657,7 +1668,7 @@ import KoeBridgeEngines
         case .gemini, .amivoice:
             break
         case .local:
-            var recognizer: LocalTranscribing = makeLocalTranscriber()
+            var recognizer: LocalTranscribing = makeLocalTranscriber(mode: take.appleRecognitionMode)
             take.appleAttempted = true
             take.appleStartedAt = Date()
             take.local = recognizer
@@ -1839,7 +1850,7 @@ import KoeBridgeEngines
         defer { localRecoveryBusy = false }
         // Never bring up a permission prompt during a following dictation.
         // The legacy backend requires a prior grant; SpeechAnalyzer does not.
-        let local = makeLocalTranscriber()
+        let local = makeLocalTranscriber(mode: take.appleRecognitionMode)
         guard !local.requiresSpeechAuthorization ||
                 SFSpeechRecognizer.authorizationStatus() == .authorized else {
             DiagnosticLog.record("local recovery unavailable; speech permission not granted")

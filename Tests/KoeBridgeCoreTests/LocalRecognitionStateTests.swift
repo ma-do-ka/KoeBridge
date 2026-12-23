@@ -2,6 +2,22 @@ import Testing
 @testable import KoeBridgeCore
 
 struct LocalRecognitionStateTests {
+    @Test func finalOnlySegmentsGrowPrefixAndFinishWithoutHold() {
+        var state = listeningState()
+        for (segment, prefix) in [("一。", "一。"), ("二。", "一。二。"), ("三。", "一。二。三。")] {
+            let accepted = state.receiveSegment(segment, finalized: true)
+            #expect(accepted)
+            #expect(state.preview.finalizedPrefix == prefix)
+            #expect(state.preview.volatileTail.isEmpty)
+        }
+        let ended = state.endAudio()
+        let first = state.analyzerFinished(.finalizeSucceeded)
+        let second = state.analyzerFinished(.resultsEnded)
+        #expect(ended && !first && second)
+        #expect(state.isFinal && !state.hasUnconfirmedTail)
+        #expect(state.preview.volatileTail.isEmpty)
+    }
+
     @Test func analyzerNeedsBothSignalsExactlyOnceInEitherOrder() {
         for first in [LocalRecognitionState.AnalyzerCompletion.resultsEnded, .finalizeSucceeded] {
             let second: LocalRecognitionState.AnalyzerCompletion = first == .resultsEnded ? .finalizeSucceeded : .resultsEnded

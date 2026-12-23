@@ -19,7 +19,19 @@ import KoeBridgeCore
     private let audioFormat = AVAudioFormat(commonFormat: .pcmFormatInt16,
                                             sampleRate: 16_000, channels: 1, interleaved: true)!
 
-    public init() {}
+    public let mode: AppleRecognitionMode
+    private static let finalizationTimeout: Duration = .seconds(5)
+
+    var preset: SpeechTranscriber.Preset {
+        switch mode {
+        case .speed: return .progressiveTranscription
+        case .accuracy: return .transcription
+        }
+    }
+
+    public init(mode: AppleRecognitionMode) {
+        self.mode = mode
+    }
 
     public func start() async throws {
         guard state.beginAuthorization() else {
@@ -32,9 +44,7 @@ import KoeBridgeCore
                 throw LocalError.unavailable
             }
             try checkStartupCancellation()
-            // SpeechTranscriber uses progressiveTranscription; progressiveLongDictation
-            // belongs to DictationTranscriber, a different module.
-            let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+            let transcriber = SpeechTranscriber(locale: locale, preset: preset)
             do {
                 if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
                     try checkStartupCancellation()
@@ -212,7 +222,13 @@ import KoeBridgeCore
                 }
             }
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        let waitStarted = ContinuousClock.now
+        let deadline = waitStarted.advanced(by: Self.finalizationTimeout)
+        defer {
+            let elapsed = waitStarted.duration(to: .now).components
+            let milliseconds = elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000
+            EngineDiagnostics.record("speechAnalyzer finalization mode=\(mode.rawValue) wait_ms=\(milliseconds) phase=\(state.phase)")
+        }
         while state.phase == .finishing && ContinuousClock.now < deadline {
             try Task.checkCancellation()
             try await Task.sleep(for: .milliseconds(25))

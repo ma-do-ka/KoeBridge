@@ -272,9 +272,13 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     }
     var resolvedAtUptime: TimeInterval?
 
+    let appleRecognitionMode: AppleRecognitionMode
+
     init(preferred: RecognitionMode, style: TranscriptionStyle, japaneseHint: Bool,
          vocabulary: [String], shouldPaste: Bool, options: TranscriptionOptions,
-         normalizeJapaneseSpacing: Bool = true, snippets: [SnippetRule] = []) {
+         normalizeJapaneseSpacing: Bool = true, snippets: [SnippetRule] = [],
+         appleRecognitionMode: AppleRecognitionMode = .accuracy) {
+        self.appleRecognitionMode = appleRecognitionMode
         self.normalizeJapaneseSpacing = normalizeJapaneseSpacing
         self.snippets = snippets
         self.preferred = preferred

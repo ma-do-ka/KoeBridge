@@ -1256,9 +1256,11 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
 }
 
 @MainActor struct AmiVoiceTakePipelineTests {
-    private func makeTake(preferred: RecognitionMode = .amivoice) -> DictationTake {
+    private func makeTake(preferred: RecognitionMode = .amivoice,
+                          appleRecognitionMode: AppleRecognitionMode = .accuracy) -> DictationTake {
         DictationTake(preferred: preferred, style: .verbatim, japaneseHint: true,
-                      vocabulary: ["KoeBridge"], shouldPaste: false, options: .init())
+                      vocabulary: ["KoeBridge"], shouldPaste: false, options: .init(),
+                      appleRecognitionMode: appleRecognitionMode)
     }
 
     @Test func missingAmiVoiceKeyFallsBackImmediatelyToApple() async throws {
@@ -1267,10 +1269,14 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
         let local = FakeLocalTranscriber()
         var env = VoiceController.PreparationEnvironment()
         env.loadKeyForUse = { _ in nil }
-        env.makeLocalTranscriber = { local }
+        var injectedModes: [AppleRecognitionMode] = []
+        env.makeLocalTranscriber = { mode in
+            injectedModes.append(mode)
+            return local
+        }
         let controller = VoiceController(preparation: env, storageDirectory: root)
 
-        let take = makeTake(preferred: .amivoice)
+        let take = makeTake(preferred: .amivoice, appleRecognitionMode: .speed)
         let start = ContinuousClock.now
         take.recordingStart = start
 
@@ -1283,6 +1289,7 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
         #expect(take.appleAttempted)
         #expect(take.local === local)
         #expect(local.startCount == 1)
+        #expect(injectedModes == [.speed])
         #expect(take.usedMode == RecognitionMode.local.label)
         #expect(take.recordingDeadline == start.advanced(by: .seconds(50)))
 
