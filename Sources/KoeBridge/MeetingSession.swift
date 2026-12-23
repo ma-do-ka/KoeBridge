@@ -14,6 +14,7 @@ private final class MeetingAudioCount: @unchecked Sendable {
 /// recognizer, capture/admission state, bounded queue, and sequential rollover.
 @MainActor final class MeetingSession {
     let engine: RecognitionMode
+    private let appleRecognitionMode: AppleRecognitionMode
     let recordedAt = Date()
     private let origin = ProcessInfo.processInfo.systemUptime
     private let vocabulary: [String]
@@ -80,10 +81,11 @@ private final class MeetingAudioCount: @unchecked Sendable {
         }
     }
 
-    init(engine: RecognitionMode, vocabulary: [String], style: TranscriptionStyle,
+    init(engine: RecognitionMode, appleRecognitionMode: AppleRecognitionMode = .accuracy, vocabulary: [String], style: TranscriptionStyle,
          japaneseHint: Bool, apiKey: String?, microphoneUID: String,
          amiVoiceKey: String? = nil, amiVoiceEngine: AmiVoiceEngine = .e2eJapaneseGeneral,
          amiVoiceProfileId: String? = nil) {
+        self.appleRecognitionMode = appleRecognitionMode
         self.engine = engine; self.vocabulary = vocabulary; self.style = style
         self.japaneseHint = japaneseHint; self.apiKey = apiKey; self.microphoneUID = microphoneUID
         self.amiVoiceKey = amiVoiceKey; self.amiVoiceEngine = amiVoiceEngine
@@ -286,7 +288,7 @@ private final class MeetingAudioCount: @unchecked Sendable {
     private func runChunk(_ chunk: Chunk, source: MeetingTranscript.Source) async throws {
         switch engine {
         case .local:
-            let local = LocalTranscriberFactory.make(); chunk.local = local
+            let local = LocalTranscriberFactory.make(mode: appleRecognitionMode); chunk.local = local
             try await local.start()
         case .gemini:
             guard let apiKey else { throw VoiceController.AppError.noKey }

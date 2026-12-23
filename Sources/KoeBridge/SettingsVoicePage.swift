@@ -24,6 +24,19 @@ struct SettingsVoicePage: View {
                         }
                         .settingsTarget("engine")
                         Divider()
+                        if #available(macOS 26, *), controller.requestedMode == .local {
+                            SettingsRow("Appleの認識のしかた",
+                                        description: "速さ優先は、話している途中の仮の文字がすぐ見えます。正確さ優先は、仮の文字は出ませんが、文の区切りごとに確定し、確定した文章の誤りが少なくなります。") {
+                                Picker("Appleの認識のしかた", selection: $controller.appleRecognitionMode) {
+                                    ForEach(AppleRecognitionMode.allCases, id: \.self) { mode in
+                                        Text(mode.label).tag(mode)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .frame(width: 220)
+                            }
+                            Divider()
+                        }
                         Text(controller.localBackendStatus).font(.caption).foregroundStyle(.secondary)
                         MicrophoneSettingsRow(controller: controller)
                         Divider()

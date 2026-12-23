@@ -10,7 +10,7 @@ struct PreferenceTransferView: View {
 
     private var current: PreferenceTransfer {
         .init(preview: controller.progressivePreviewEnabled, spacing: controller.normalizeJapaneseSpacing,
-              punctuation: controller.textContextCheckEnabled)
+              punctuation: controller.textContextCheckEnabled, appleRecognitionMode: controller.appleRecognitionMode)
     }
 
     private func replace(with value: PreferenceTransfer) {
@@ -21,12 +21,13 @@ struct PreferenceTransferView: View {
         controller.progressivePreviewEnabled = value.preview
         controller.normalizeJapaneseSpacing = value.spacing
         controller.textContextCheckEnabled = value.punctuation
+        if let mode = value.appleRecognitionMode { controller.appleRecognitionMode = mode }
         draft = ""
-        notice = "表示中の3項目を復元しました。"
+        notice = "表示中の設定を復元しました。"
     }
 
     var body: some View {
-        DisclosureGroup("設定をバックアップ・復元（3項目のみ）") {
+        DisclosureGroup("設定をバックアップ・復元") {
             VStack(alignment: .leading, spacing: 8) {
                 Text("APIキー・音声・履歴・登録語・アプリ設定・権限は含みません。現在のコードを控えてください。")
                 Text(current.summary)
@@ -37,13 +38,13 @@ struct PreferenceTransferView: View {
                 TextField("復元コード", text: $draft).textFieldStyle(.roundedBorder)
                     .accessibilityLabel("復元する設定コード")
                     .onChange(of: draft) { _, newValue in
-                        if newValue.utf8.count > 14 { draft = "!" }
+                        if newValue.utf8.count > PreferenceTransfer.maximumCodeLength { draft = "!" }
                     }
                 if let value = PreferenceTransfer(code: draft) {
                     Text("復元後：\(value.summary)")
-                    Button("この3項目を復元") { replace(with: value) }.disabled(value == current)
+                    Button("この設定を復元") { replace(with: value) }.disabled(value == current)
                 } else if !draft.isEmpty {
-                    Text("対応していないコードです。控えた14文字をそのまま入力してください。")
+                    Text("対応していないコードです。控えたコードをそのまま入力してください。")
                 }
                 if let previous {
                     Button("直前に戻す") { replace(with: previous) }

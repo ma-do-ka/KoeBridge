@@ -603,7 +603,7 @@ final class BenchRunner {
 
     private func runApple(pcm: Data, audioSeconds: Double) async -> EngineOutcome {
         var outcome = EngineOutcome()
-        let transcriber = LocalTranscriberFactory.make()
+        let transcriber = LocalTranscriberFactory.make(mode: AppleRecognitionMode.load(from: .standard))
         let probe = BenchProbe()
         transcriber.onUpdate = { preview in
             if !preview.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

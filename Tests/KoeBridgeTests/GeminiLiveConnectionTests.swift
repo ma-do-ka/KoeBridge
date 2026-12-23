@@ -43,18 +43,27 @@ private final class ScriptedLiveSocket: GeminiSocket, @unchecked Sendable {
                       vocabulary: [], shouldPaste: true, options: .init())
     }
 
+    @Test func localRecordingAndRescueLimitsCover150SecondsOfPCM16() {
+        let take = DictationTake(preferred: .local, style: .verbatim, japaneseHint: false,
+                                 vocabulary: [], shouldPaste: false, options: .init())
+        let start = ContinuousClock.now
+        take.recordingStart = start
+        #expect(take.recordingDeadline == start.advanced(by: .seconds(150)))
+        #expect(DictationTake.maximumRescueBytes == 4_800_000)
+    }
+
     @Test func effectiveEngineTimerUsesOriginalRecordingStart() async {
         let take = makeTake()
         let start = ContinuousClock.now.advanced(by: .seconds(-17))
         take.recordingStart = start
         #expect(take.recordingDeadline == start.advanced(by: .seconds(480)))
         take.effectiveMode = .local
-        #expect(take.recordingDeadline == start.advanced(by: .seconds(17 + 33)))
+        #expect(take.recordingDeadline == start.advanced(by: .seconds(150)))
         take.transformSelection = "selection"
         #expect(take.recordingDeadline == start.advanced(by: .seconds(30)))
 
         take.transformSelection = nil
-        take.recordingStart = .now.advanced(by: .seconds(-51))
+        take.recordingStart = .now.advanced(by: .seconds(-151))
         take.effectiveMode = .gemini
         var expirations: [RecognitionMode] = []
         take.scheduleRecordingTimeout { expirations.append(.gemini) }
@@ -85,21 +94,21 @@ private final class ScriptedLiveSocket: GeminiSocket, @unchecked Sendable {
             let take = DictationTake(preferred: mode, style: .verbatim, japaneseHint: false,
                                      vocabulary: [], shouldPaste: true, options: .init())
             take.recordingStart = start
-            let expectedSeconds = mode == .local ? 50 : 480
+            let expectedSeconds = mode == .local ? 150 : 480
             #expect(take.recordingDeadline == start.advanced(by: .seconds(expectedSeconds)))
             take.transformSelection = "selected"
             #expect(take.recordingDeadline == start.advanced(by: .seconds(30)))
         }
 
-        // AmiVoice missing-key fallback transitions effectiveMode from .amivoice (480 s) to .local (50 s).
+        // AmiVoice missing-key fallback transitions effectiveMode from .amivoice (480 s) to .local (150 s).
         let fallbackTake = DictationTake(preferred: .amivoice, style: .verbatim, japaneseHint: false,
                                          vocabulary: [], shouldPaste: true, options: .init())
-        fallbackTake.recordingStart = .now.advanced(by: .seconds(-51))
+        fallbackTake.recordingStart = .now.advanced(by: .seconds(-151))
         var expirations: [RecognitionMode] = []
         fallbackTake.scheduleRecordingTimeout { expirations.append(.amivoice) }
         let cloudTimer = fallbackTake.recordingTimeout
         fallbackTake.effectiveMode = .local
-        #expect(fallbackTake.recordingDeadline == fallbackTake.recordingStart?.advanced(by: .seconds(50)))
+        #expect(fallbackTake.recordingDeadline == fallbackTake.recordingStart?.advanced(by: .seconds(150)))
         fallbackTake.scheduleRecordingTimeout { expirations.append(.local) }
         #expect(cloudTimer?.isCancelled == true)
         await fallbackTake.recordingTimeout?.value

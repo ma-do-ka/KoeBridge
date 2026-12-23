@@ -59,10 +59,10 @@ enum LocalPCM {
 }
 
 @MainActor public enum LocalTranscriberFactory {
-    public static func make() -> LocalTranscribing {
+    public static func make(mode: AppleRecognitionMode) -> LocalTranscribing {
         if #available(macOS 26, *) {
-            EngineDiagnostics.record("local backend: speechAnalyzer")
-            return SpeechAnalyzerTranscriber()
+            EngineDiagnostics.record("local backend: speechAnalyzer mode=\(mode.rawValue)")
+            return SpeechAnalyzerTranscriber(mode: mode)
         }
         EngineDiagnostics.record("local backend: sfSpeech")
         return AppleLocalTranscriber()

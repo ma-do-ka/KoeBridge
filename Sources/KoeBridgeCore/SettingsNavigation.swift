@@ -65,7 +65,7 @@ public enum SettingsSearchCatalog {
     public static let entries: [SettingsSearchEntry] = [
         .init(id: "general", section: .general, title: "基本設定・準備状況", keywords: "readiness 準備 問題 API キー 許可 トラブル"),
         .init(id: "app-profiles", section: .profiles, title: "アプリ別プロファイル", keywords: "アプリ 設定 エンジン 文体 用語 後処理 bundle profile"),
-        .init(id: "engine", section: .voice, title: "文字起こしの方法", keywords: "音声入力 認識エンジン engine SpeechAnalyzer SFSpeechRecognizer Gemini AmiVoice Apple ローカル オンライン"),
+        .init(id: "engine", section: .voice, title: "文字起こしの方法", keywords: "音声入力 認識エンジン engine SpeechAnalyzer SFSpeechRecognizer Gemini AmiVoice Apple ローカル オンライン 認識のしかた 精度 速さ 正確さ"),
         .init(id: "shortcut", section: .shortcuts, title: "録音の開始・終了キー", keywords: "recording shortcut ホットキー ショートカット Command Fn F8"),
         .init(id: "autopaste", section: .voice, title: "認識した文章を自動入力する", keywords: "autoPaste safety 貼り付け 文字入力 クリップボード"),
         .init(id: "apikey", section: .gemini, title: "Gemini APIキー", keywords: "API key Keychain 接続 登録 更新 削除 キーチェーン"),

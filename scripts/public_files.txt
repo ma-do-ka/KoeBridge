@@ -110,6 +110,7 @@ Sources/KoeBridgeCore/AmiVoiceDictionarySyncEngine.swift
 Sources/KoeBridgeCore/AmiVoiceDictionarySyncMonitoring.swift
 Sources/KoeBridgeCore/AmiVoiceVocabularyManagement.swift
 Sources/KoeBridgeCore/AmiVoiceVocabularyManagementCopy.swift
+Sources/KoeBridgeCore/AppleRecognitionMode.swift
 Sources/KoeBridgeCore/AmiVoiceWire.swift
 Sources/KoeBridgeCore/AppProfiles.swift
 Sources/KoeBridgeCore/AudioActivityEvidence.swift

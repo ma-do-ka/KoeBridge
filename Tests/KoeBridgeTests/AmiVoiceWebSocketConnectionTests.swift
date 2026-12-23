@@ -1256,9 +1256,11 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
 }
 
 @MainActor struct AmiVoiceTakePipelineTests {
-    private func makeTake(preferred: RecognitionMode = .amivoice) -> DictationTake {
+    private func makeTake(preferred: RecognitionMode = .amivoice,
+                          appleRecognitionMode: AppleRecognitionMode = .accuracy) -> DictationTake {
         DictationTake(preferred: preferred, style: .verbatim, japaneseHint: true,
-                      vocabulary: ["KoeBridge"], shouldPaste: false, options: .init())
+                      vocabulary: ["KoeBridge"], shouldPaste: false, options: .init(),
+                      appleRecognitionMode: appleRecognitionMode)
     }
 
     @Test func missingAmiVoiceKeyFallsBackImmediatelyToApple() async throws {
@@ -1267,10 +1269,14 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
         let local = FakeLocalTranscriber()
         var env = VoiceController.PreparationEnvironment()
         env.loadKeyForUse = { _ in nil }
-        env.makeLocalTranscriber = { local }
+        var injectedModes: [AppleRecognitionMode] = []
+        env.makeLocalTranscriber = { mode in
+            injectedModes.append(mode)
+            return local
+        }
         let controller = VoiceController(preparation: env, storageDirectory: root)
 
-        let take = makeTake(preferred: .amivoice)
+        let take = makeTake(preferred: .amivoice, appleRecognitionMode: .speed)
         let start = ContinuousClock.now
         take.recordingStart = start
 
@@ -1283,8 +1289,9 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
         #expect(take.appleAttempted)
         #expect(take.local === local)
         #expect(local.startCount == 1)
+        #expect(injectedModes == [.speed])
         #expect(take.usedMode == RecognitionMode.local.label)
-        #expect(take.recordingDeadline == start.advanced(by: .seconds(50)))
+        #expect(take.recordingDeadline == start.advanced(by: .seconds(150)))
 
         take.successfulEngine = .local
         take.appleAudioBytes = 32_000
@@ -1343,9 +1350,9 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
 
     @Test func amiVoiceRescueEligibilityBoundaries() async throws {
         let exactLimit = DictationTake.maximumRescueBytes
-        #expect(exactLimit == 50 * 32_000)
+        #expect(exactLimit == 150 * 32_000)
 
-        // 1. Exactly 50 s + mid-take s-ack error + clean drain + 0 dropped -> rescue allowed.
+        // 1. Exactly 150 s + mid-take s-ack error + clean drain + 0 dropped -> rescue allowed.
         do {
             let take = makeTake(preferred: .amivoice)
             let connection = AmiVoiceWebSocketConnection(apiKey: "fixture-amivoice-key") { request in
@@ -1385,7 +1392,7 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
             #expect(take.successfulEngine == .local)
         }
 
-        // 2. Exactly 50 s + finish() failure + clean drain + 0 dropped -> rescue allowed.
+        // 2. Exactly 150 s + finish() failure + clean drain + 0 dropped -> rescue allowed.
         do {
             let take = makeTake(preferred: .amivoice)
             let connection = AmiVoiceWebSocketConnection(apiKey: "fixture-amivoice-key") { request in
@@ -1424,7 +1431,7 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
             #expect(take.successfulEngine == .local)
         }
 
-        // 3. 50 s + epsilon (2 bytes) + mid-take send failure -> no rescue, localRecoveryTooLong.
+        // 3. 150 s + epsilon (2 bytes) + mid-take send failure -> no rescue, localRecoveryTooLong.
         do {
             let take = makeTake(preferred: .amivoice)
             let connection = AmiVoiceWebSocketConnection(apiKey: "fixture-amivoice-key") { request in
@@ -1455,12 +1462,12 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
                         return "unexpected"
                     }
                 )
-                Issue.record("Expected localRecoveryTooLong for 50 s + epsilon send failure")
+                Issue.record("Expected localRecoveryTooLong for 150 s + epsilon send failure")
             } catch VoiceController.AppError.localRecoveryTooLong {}
             #expect(rescues == 0)
         }
 
-        // 4. 50 s + epsilon (2 bytes) + finish() failure -> no rescue, localRecoveryTooLong.
+        // 4. 150 s + epsilon (2 bytes) + finish() failure -> no rescue, localRecoveryTooLong.
         do {
             let take = makeTake(preferred: .amivoice)
             let connection = AmiVoiceWebSocketConnection(apiKey: "fixture-amivoice-key") { request in
@@ -1494,12 +1501,12 @@ final class ScriptedAmiVoiceSocket: AmiVoiceSocket, @unchecked Sendable {
                         return "unexpected"
                     }
                 )
-                Issue.record("Expected localRecoveryTooLong for 50 s + epsilon finish failure")
+                Issue.record("Expected localRecoveryTooLong for 150 s + epsilon finish failure")
             } catch VoiceController.AppError.localRecoveryTooLong {}
             #expect(rescues == 0)
         }
 
-        // 5. droppedChunks > 0 blocks rescue even when <= 50 s and cleanly drained.
+        // 5. droppedChunks > 0 blocks rescue even when <= 150 s and cleanly drained.
         do {
             let take = makeTake(preferred: .amivoice)
             take.captureDrainedCleanly = true

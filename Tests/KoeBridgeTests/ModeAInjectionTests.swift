@@ -1,9 +1,27 @@
 #if os(macOS)
 import Foundation
+import Speech
 import Testing
 import KoeBridgeCore
-import KoeBridgeEngines
+@testable import KoeBridgeEngines
 @testable import KoeBridge
+
+@MainActor struct AppleRecognitionFactoryTests {
+    @Test func factoryInjectsPresetForBothModes() throws {
+        if #available(macOS 26, *) {
+            let speed = try #require(LocalTranscriberFactory.make(mode: .speed) as? SpeechAnalyzerTranscriber)
+            let accuracy = try #require(LocalTranscriberFactory.make(mode: .accuracy) as? SpeechAnalyzerTranscriber)
+            #expect(speed.mode == .speed)
+            #expect(speed.preset == .progressiveTranscription)
+            #expect(accuracy.mode == .accuracy)
+            #expect(accuracy.preset == .transcription)
+        } else {
+            for mode in AppleRecognitionMode.allCases {
+                #expect(LocalTranscriberFactory.make(mode: mode) is AppleLocalTranscriber)
+            }
+        }
+    }
+}
 
 // Synthetic input only. No devices, provider, pasteboard, real posting,
 // or expectations capturing arguments. Controller storage is an isolated
@@ -231,7 +249,7 @@ private func syntheticPCM(_ n: Int) -> Data {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         var environment = VoiceController.PreparationEnvironment()
         environment.loadKeyForUse = { _ in nil }
-        environment.makeLocalTranscriber = { local }
+        environment.makeLocalTranscriber = { _ in local }
         let controller = VoiceController(preparation: environment, storageDirectory: root)
         var trace = MATrace()
         var queue = OrderedResultBuffer<String>()
@@ -404,7 +422,7 @@ private func syntheticPCM(_ n: Int) -> Data {
         let sources = MALocalQueue([old, fresh, next])
         var environment = VoiceController.PreparationEnvironment()
         environment.loadKeyForUse = { _ in nil }
-        environment.makeLocalTranscriber = { sources.next() }
+        environment.makeLocalTranscriber = { _ in sources.next() }
         let controller = VoiceController(preparation: environment, storageDirectory: root)
         var queue = OrderedResultBuffer<String>()
         defer {
