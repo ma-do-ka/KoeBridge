@@ -112,7 +112,7 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
         let modeSeconds: Int
         switch effectiveMode ?? preferred {
         case .gemini, .amivoice: modeSeconds = 480
-        case .local: modeSeconds = 50
+        case .local: modeSeconds = Self.maximumLocalRecordingSeconds
         }
         let seconds = transformSelection != nil ? 30 : modeSeconds
         return recordingStart?.advanced(by: .seconds(seconds))
@@ -137,7 +137,9 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     var retainAudioGeneration: UUID?
     var audioBackup = Data()
     var captureDrainedCleanly = false
-    static let maximumRescueBytes = 50 * 32_000
+    nonisolated static let maximumLocalRecordingSeconds = 150
+    // 16 kHz mono PCM16 (2 bytes per frame).
+    static let maximumRescueBytes = maximumLocalRecordingSeconds * 32_000
 
     func transcribeLive<Chunk: LivePCMChunk>(
         _ stream: AsyncStream<Chunk>,

@@ -2893,7 +2893,7 @@ import KoeBridgeEngines
             case .connectionLost: return "音声認識エンジンが終了しました"
             case .audioDropped: return "音声チャンクが欠落したため認識結果を破棄しました"
             case .localRecoveryBusy: return "別の録音のローカル復旧処理が実行中です。多重起動を避けるため認識を中止しました"
-            case .localRecoveryTooLong: return "50秒を超える音声はAppleの一括救済対象外です。途中結果を履歴に保存します"
+            case .localRecoveryTooLong: return "\(DictationTake.maximumLocalRecordingSeconds)秒を超える音声はAppleの一括救済対象外です。途中結果を履歴に保存します"
             }
         }
     }
