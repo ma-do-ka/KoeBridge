@@ -129,7 +129,7 @@ struct SettingsGeminiPage: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("固有名詞・専門用語を登録")
                                 .font(.system(size: 14, weight: .medium))
-                            Text("認識してほしい製品名や技術用語を1行に1語ずつ入力します。「登録した用語を使う」がオンのときに、登録順で優先してGeminiへ送信します。他の候補と合わせて最大100語です。表記を強制する機能ではありません。")
+                            Text("製品名や技術用語を1行に1語ずつ入力します。「登録した用語を使う」がオンのとき、Geminiには登録順に優先して他の候補と合わせて最大100語を送信します。Appleの音声入力では、認識後にMac内で表記を補正します。必ず登録どおりになるとは限りません。")
                                 .font(.system(size: 12)).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             TextEditor(text: $controller.vocabulary)
@@ -166,7 +166,7 @@ struct SettingsGeminiPage: View {
                                 }
                                 Divider()
                             }
-                            Text("学習した語彙は自分で登録した語彙の後に認識の候補へ加わります。登録した語彙を上書きしません。「登録した用語を使う」がオンのとき、開発・IT用語と合わせて最大100語を送信します。「編集」で表記を変更できます。")
+                            Text("「登録した用語を使う」がオンのとき、学習した語彙は登録語に続いてGeminiの認識候補に加わり、Appleの音声入力ではMac内での補正に使われます。登録語は上書きしません。「編集」で表記を変更できます。")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         .padding(.vertical, 8)

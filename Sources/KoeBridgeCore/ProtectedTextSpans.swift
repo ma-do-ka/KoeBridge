@@ -140,8 +140,10 @@ struct ProtectedTextSpans {
         return result
     }
 
-    init(_ text: String, additionalPatterns: [NSRegularExpression] = []) {
-        var regexes = [Self.basePattern]
+    // ASCII spelling correction needs plain words to be editable. Structural
+    // spans (URLs, paths, quotes and code) still apply in that pass.
+    init(_ text: String, additionalPatterns: [NSRegularExpression] = [], includeBasePattern: Bool = true) {
+        var regexes = includeBasePattern ? [Self.basePattern] : []
         if text.contains("://") || text.contains("www.") { regexes.append(Self.urlPattern) }
         if text.utf8.contains(0x2f) || text.utf8.contains(0x5c) { regexes += Self.pathPatterns }
         let fullRange = NSRange(text.startIndex..., in: text)
