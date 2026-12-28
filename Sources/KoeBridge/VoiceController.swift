@@ -1290,19 +1290,20 @@ import KoeBridgeEngines
             textContextCheckEnabled: profile?.textContextCheckEnabled ?? globalOptions.textContextCheckEnabled,
             audioRecheckEnabled: profile?.audioRecheckEnabled ?? globalOptions.audioRecheckEnabled,
             audioRecheckPolicy: profile?.audioRecheckAlways.map { $0 ? .always : .whenSuspicious } ?? globalOptions.audioRecheckPolicy)
-        let globalTerms = AgentVocabulary.terms(user: vocabulary.components(separatedBy: .newlines), learned: learnedTerms.map(\.term),
+        let userTerms = vocabulary.components(separatedBy: .newlines)
+        let profileTerms = (profile?.additionalVocabulary ?? "").components(separatedBy: .newlines)
+        let globalTerms = AgentVocabulary.terms(user: userTerms, learned: learnedTerms.map(\.term),
                                                registeredEnabled: options.registeredVocabularyEnabled,
                                                topicEnabled: options.topicVocabularyEnabled)
-        let selectedVocabulary = AppProfileResolver.mergedVocabulary(
-            profileTerms: (profile?.additionalVocabulary ?? "").components(separatedBy: .newlines),
-            globalTerms: globalTerms)
+        let selectedVocabulary = AppProfileResolver.mergedVocabulary(profileTerms: profileTerms, globalTerms: globalTerms)
         let take = DictationTake(preferred: profile?.engine.flatMap(RecognitionMode.init(rawValue:)) ?? requestedMode,
                                 style: profile?.style.flatMap(TranscriptionStyle.init(rawValue:)) ?? transcriptionStyle,
                                 japaneseHint: japaneseHint,
                                 vocabulary: selectedVocabulary,
                                 shouldPaste: preparation.shouldPaste ?? automaticPaste, options: options,
                                 normalizeJapaneseSpacing: normalizeJapaneseSpacing, snippets: snippets,
-                                appleRecognitionMode: appleRecognitionMode)
+                                appleRecognitionMode: appleRecognitionMode,
+                                localVocabulary: .init(registered: profileTerms + userTerms, learned: learnedTerms))
         take.retainAudioGeneration = retainAudioEnabled ? retentionGeneration : nil
         take.appBundleIdentifier = bundleIdentifier
         take.appProfileName = profile?.displayName
@@ -2031,7 +2032,7 @@ import KoeBridgeEngines
             if take.voiceCommandsEnabled, take.transformSelection == nil, !take.isFixLastInput {
                 take.commandCandidate = VoiceCommandMatcher.match(text: result, enabled: take.enabledVoiceCommands)
             }
-            let adopted = take.adoptFinalText(result)
+            let adopted = take.normalizeSpacing(result)
             take.inputDiagnostics?.sample(.adopted, adopted)
             let formatAgent = take.commandCandidate == nil && take.transformSelection == nil && take.preferred == .gemini && take.style == .agent
             let original = formatAgent ? AgentInstructionFormatting.format(adopted) : adopted
@@ -2115,8 +2116,6 @@ import KoeBridgeEngines
         guard !take.finished else { return }
         take.mic?.invalidateVolumeGuard()
         volumeGuard.end(take.id)
-        // Review, post-processing and their deadline fallbacks converge here.
-        var text = text.map(take.adoptFinalText)
         var disposition: Disposition = .text
         if let command = take.commandCandidate {
             let same = text.flatMap { VoiceCommandMatcher.match(text: $0, enabled: take.enabledVoiceCommands) } == command
@@ -2132,9 +2131,10 @@ import KoeBridgeEngines
             suppressed: take.automaticDeliverySuppressed,
             requiresReview: take.review?.status == .needsReview,
             acousticReviewRequired: take.acousticReviewRequired, shouldPaste: take.shouldPaste) != nil
-        if !isCommand, !postProcessed, let original = text, !original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        if !isCommand, !postProcessed,
            PostProcessingPolicy.shouldApply(mode: take.postProcessMode, enabled: take.postProcessEnabled,
-               style: take.style, isTransform: take.transformSelection != nil, skipped: skipped, noInput: noInput) {
+               style: take.style, isTransform: take.transformSelection != nil, skipped: skipped, noInput: noInput),
+           let original = text.map(take.normalizeSpacing), !original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard take.postProcessOriginal == nil else { return }
             take.postProcessOriginal = original
             take.postProcessTask = Task { [weak self, weak take] in
@@ -2174,6 +2174,9 @@ import KoeBridgeEngines
             }
             return
         }
+        // Whole-take, streaming and timeout fallbacks converge here. Correct
+        // once, after any external processing and before snippet expansion.
+        var text = text.map(take.adoptFinalText)
         // Freeze the exact deliverable before both ordered completion and history.
         // Save-only, suppressed, review-held, stale and no-input takes never expand.
         let usage = take.usageSamples(recognizedText: text, cancelled: noInput || take.automaticDeliverySuppressed || reason == "録音をキャンセルしました")

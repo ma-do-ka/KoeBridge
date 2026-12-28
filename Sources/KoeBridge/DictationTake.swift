@@ -54,7 +54,20 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     let normalizeJapaneseSpacing: Bool
     let snippets: [SnippetRule]
 
+    private let localVocabulary: LocalVocabularyCorrection?
+    private var vocabularyCorrected = false
+
     func adoptFinalText(_ text: String) -> String {
+        let original = normalizeSpacing(text)
+        guard successfulEngine == .local, options.registeredVocabularyEnabled,
+              commandCandidate == nil, transformSelection == nil, !isFixLastInput,
+              let localVocabulary else { return original }
+        let corrected = localVocabulary.correct(original, snippets: snippets)
+        vocabularyCorrected = corrected != original
+        return corrected
+    }
+
+    func normalizeSpacing(_ text: String) -> String {
         guard commandCandidate == nil, transformSelection == nil, !isFixLastInput else { return text }
         return JapaneseDictationSpacing.adopt(text, enabled: normalizeJapaneseSpacing, protectedTerms: snippets.map(\.trigger) + vocabulary)
     }
@@ -279,7 +292,9 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     init(preferred: RecognitionMode, style: TranscriptionStyle, japaneseHint: Bool,
          vocabulary: [String], shouldPaste: Bool, options: TranscriptionOptions,
          normalizeJapaneseSpacing: Bool = true, snippets: [SnippetRule] = [],
-         appleRecognitionMode: AppleRecognitionMode = .accuracy) {
+         appleRecognitionMode: AppleRecognitionMode = .accuracy,
+         localVocabulary: LocalVocabularyCorrection? = nil) {
+        self.localVocabulary = localVocabulary
         self.appleRecognitionMode = appleRecognitionMode
         self.normalizeJapaneseSpacing = normalizeJapaneseSpacing
         self.snippets = snippets
@@ -311,6 +326,14 @@ enum RecognitionMode: String, CaseIterable, Identifiable {
     }
 
     var review: TranscriptReview? {
+        let review = recognitionReview
+        guard vocabularyCorrected else { return review }
+        return TranscriptReview(status: review?.status ?? .checked,
+            note: (review?.note ?? "") + "端末内の語彙補正あり。",
+            originalText: review?.originalText, alternativeText: review?.alternativeText)
+    }
+
+    private var recognitionReview: TranscriptReview? {
         guard acousticReviewRequired else { return reviewSession?.record }
         if let record = reviewSession?.record, record.status == .needsReview { return record }
         return TranscriptReview(

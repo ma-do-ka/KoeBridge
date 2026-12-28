@@ -147,6 +147,7 @@ Sources/KoeBridgeCore/LearnedTerms.swift
 Sources/KoeBridgeCore/LiveComparisonLab.swift
 Sources/KoeBridgeCore/LocalDiagnostics.swift
 Sources/KoeBridgeCore/LocalRecognitionState.swift
+Sources/KoeBridgeCore/LocalVocabularyCorrection.swift
 Sources/KoeBridgeCore/LoginItemRegistrationPolicy.swift
 Sources/KoeBridgeCore/MatchedBenchmark.swift
 Sources/KoeBridgeCore/MeetingShelf.swift
@@ -377,6 +378,7 @@ Tests/KoeBridgeTestSupport/HistoryStressFixture.swift
 Tests/KoeBridgeTests/AVistaLabTests.swift
 Tests/KoeBridgeTests/AVistaProcessTreeTests.swift
 Tests/KoeBridgeTests/AmiVoiceWebSocketConnectionTests.swift
+Tests/KoeBridgeTests/AppleVocabularyTests.swift
 Tests/KoeBridgeTests/BenchRecordingCoordinatorTests.swift
 Tests/KoeBridgeTests/Build73DeliveryTests.swift
 Tests/KoeBridgeTests/GeminiLiveConnectionTests.swift
